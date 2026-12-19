@@ -145,6 +145,7 @@
     $('pack-loader').value = p.loader || 'fabric';
     $('pack-mc').value = p.mc_version || '1.20.1';
     $('pack-required').checked = p.required !== false;
+    $('pack-seamless').checked = p.seamless_relaunch !== false;
     $('pack-resolve-deps').checked = p.resolve_dependencies !== false;
     $('pack-skip-test').checked = Boolean(p.skip_server_test);
     $('pack-allowed-local').value = (p.allowed_local_mods || []).join(', ');
@@ -231,6 +232,7 @@
     state.pack.loader = $('pack-loader').value;
     state.pack.mc_version = $('pack-mc').value.trim() || '1.20.1';
     state.pack.required = $('pack-required').checked;
+    state.pack.seamless_relaunch = $('pack-seamless').checked;
     state.pack.resolve_dependencies = $('pack-resolve-deps').checked;
     state.pack.skip_server_test = $('pack-skip-test').checked;
     state.pack.allowed_local_mods = $('pack-allowed-local').value
@@ -602,7 +604,7 @@
     $('btn-trigger-build').addEventListener('click', () => triggerWorkflow('build.yml'));
     $('btn-trigger-publish').addEventListener('click', () => triggerWorkflow('publish-pack.yml'));
 
-    ['pack-mode', 'pack-loader', 'pack-mc', 'pack-required', 'pack-resolve-deps', 'pack-skip-test', 'pack-allowed-local']
+    ['pack-mode', 'pack-loader', 'pack-mc', 'pack-required', 'pack-seamless', 'pack-resolve-deps', 'pack-skip-test', 'pack-allowed-local']
       .forEach((id) => $(id).addEventListener('change', () => {
         syncPackInputsToState();
         markDirty();
