@@ -2,7 +2,6 @@
   'use strict';
 
   const STORAGE_KEY = 'alib_console_auth_v1';
-  const RELAY_STORAGE_KEY = 'alib_relay_cfg_v1';
   const MODRINTH_API = 'https://api.modrinth.com/v2';
   const PAGE_SIZE = 12;
 
@@ -81,6 +80,7 @@
   async function ghApi(path, opts = {}) {
     const url = path.startsWith('http') ? path : `https://api.github.com${path}`;
     const res = await fetch(url, {
+      cache: 'no-store',
       ...opts,
       headers: {
         'Accept': 'application/vnd.github+json',
@@ -139,25 +139,6 @@
     }
   }
 
-  function loadRelayConfig() {
-    try {
-      const raw = localStorage.getItem(RELAY_STORAGE_KEY);
-      if (!raw) return;
-      const p = JSON.parse(raw);
-      state.relay.url = (p.url || '').replace(/\/+$/, '');
-      state.relay.adminKey = p.adminKey || '';
-      $('relay-url-input').value = state.relay.url;
-      $('relay-key-input').value = state.relay.adminKey;
-    } catch (_) {}
-  }
-
-  function saveRelayConfig() {
-    localStorage.setItem(RELAY_STORAGE_KEY, JSON.stringify({
-      url: state.relay.url,
-      adminKey: state.relay.adminKey,
-    }));
-  }
-
   function showApp() {
     $('auth-view').classList.add('hidden');
     $('app-view').classList.remove('hidden');
@@ -210,18 +191,8 @@
       // Auto-load relay URL + Admin Key directly from private 5ivesaw/alib repo (already PAT-protected!)
       const privRelay = JSON.parse(relayFile.text || '{}');
       state.relay.fileSha = relayFile.sha;
-      if (privRelay.relay_url) {
-        state.relay.url = String(privRelay.relay_url).trim().replace(/\/+$/, '');
-      } else if (state.overrides.relay_url) {
-        state.relay.url = String(state.overrides.relay_url).trim().replace(/\/+$/, '');
-      }
-      if (privRelay.admin_key) {
-        state.relay.adminKey = String(privRelay.admin_key).trim();
-      }
-      $('relay-url-input').value = state.relay.url;
-      $('relay-key-input').value = state.relay.adminKey;
-      $('relay-url-display').textContent = state.relay.url;
-      saveRelayConfig();
+      state.relay.url = String(privRelay.relay_url || state.overrides.relay_url || '').trim().replace(/\/+$/, '');
+      state.relay.adminKey = String(privRelay.admin_key || '').trim();
 
       renderPackForm();
       renderOverridesForm();
@@ -229,7 +200,7 @@
         browseModrinth(),
         loadWorkflowRuns(false),
         loadRollbackHistory(),
-        state.relay.url && state.relay.adminKey ? pollRelayState(true) : Promise.resolve(),
+        pollRelayState(true),
       ]);
     } catch (e) {
       toast(`Failed to load repo data: ${e.message}`, 'error');
@@ -582,10 +553,12 @@
 
       $('relay-status-badge').className = 'badge badge-xs badge-success';
       $('relay-status-badge').textContent = 'Connected';
+      const syncEl = $('relay-last-sync');
+      if (syncEl) syncEl.textContent = `Updated ${new Date().toLocaleTimeString()}`;
       renderLiveUsers();
       renderLiveMessages();
       if (state.logMode === 'client') renderLiveLogs();
-      if (!silent) toast('Connected to Live Relay!', 'success');
+      if (!silent) toast('Live status refreshed!', 'success');
     } catch (e) {
       state.relay.connected = false;
       $('relay-status-badge').className = 'badge badge-xs badge-error';
@@ -752,27 +725,6 @@
       toast('Broadcast toast committed! Actions is publishing to alib-dist.', 'success');
     } catch (e) {
       toast(`Broadcast failed: ${e.message}`, 'error');
-    }
-  }
-
-  async function saveRelayUrlToOverrides() {
-    const url = $('relay-url-input').value.trim().replace(/\/+$/, '');
-    const ov = {
-      ...(state.overrides || { schema: 1 }),
-      relay_url: url,
-    };
-    try {
-      const res = await putRepoFile(
-        'pack/overrides.json',
-        b64EncodeUtf8(JSON.stringify(ov, null, 2) + '\n'),
-        url ? 'pack: configure live relay url' : 'pack: clear live relay url',
-        state.overridesSha
-      );
-      state.overrides = ov;
-      state.overridesSha = res.content.sha;
-      toast('Saved relay_url to pack/overrides.json! Friends will connect after publish.', 'success');
-    } catch (e) {
-      toast(`Failed to save relay URL: ${e.message}`, 'error');
     }
   }
 
@@ -1001,7 +953,6 @@
   // ==================== EVENT WIRING ====================
   document.addEventListener('DOMContentLoaded', async () => {
     lucide.createIcons();
-    loadRelayConfig();
 
     $('auth-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1070,24 +1021,7 @@
     });
 
     // Live Relay & Toast controls
-    $('btn-connect-relay').addEventListener('click', async () => {
-      state.relay.url = $('relay-url-input').value.trim().replace(/\/+$/, '');
-      state.relay.adminKey = $('relay-key-input').value.trim();
-      $('relay-url-display').textContent = state.relay.url;
-      saveRelayConfig();
-      try {
-        const res = await putRepoFile(
-          'private/relay.json',
-          b64EncodeUtf8(JSON.stringify({ relay_url: state.relay.url, admin_key: state.relay.adminKey }, null, 2) + '\n'),
-          'chore: update private relay config',
-          state.relay.fileSha
-        );
-        state.relay.fileSha = res.content.sha;
-      } catch (_) {}
-      pollRelayState(false);
-    });
     $('btn-poll-live-now').addEventListener('click', () => pollRelayState(false));
-    $('btn-push-relay-url').addEventListener('click', saveRelayUrlToOverrides);
     $('btn-send-live-toast').addEventListener('click', sendLiveToast);
     $('btn-send-gh-toast').addEventListener('click', sendGitHubBroadcastToast);
     $('btn-clear-relay').addEventListener('click', async () => {
