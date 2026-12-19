@@ -128,7 +128,10 @@
                     <button id="browse-type-rp" type="button" class="btn btn-xs join-item btn-outline">Resource Packs</button>
                   </div>
                 </div>
-                <span id="search-filter-label" class="badge badge-xs badge-ghost">fabric · 1.20.1</span>
+                <div class="flex items-center gap-1.5">
+                  <span id="owner-filter-pill" class="badge badge-xs badge-warning badge-outline hidden">★ Owner</span>
+                  <span id="search-filter-label" class="badge badge-xs badge-primary badge-outline">Strict: fabric · 1.20.1</span>
+                </div>
               </div>
 
               <!-- Search + Sort Controls -->
@@ -208,6 +211,7 @@
                   <div class="label py-0.5"><span class="label-text text-[11px]">Loader</span></div>
                   <select id="pack-loader" class="select select-bordered select-xs">
                     <option value="fabric">fabric</option>
+                    <option value="quilt">quilt</option>
                     <option value="forge">forge</option>
                     <option value="neoforge">neoforge</option>
                   </select>
@@ -216,6 +220,29 @@
                   <div class="label py-0.5"><span class="label-text text-[11px]">MC Ver</span></div>
                   <input id="pack-mc" type="text" class="input input-bordered input-xs" value="1.20.1" />
                 </label>
+              </div>
+
+              <!-- Owner Reference Client (Auto-Defaults Loader/MC & 1-Click Mirror) -->
+              <div class="rounded-lg bg-base-200/80 border border-base-300 p-2.5 flex flex-col gap-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[11px] font-semibold flex items-center gap-1">
+                    <i data-lucide="crown" class="w-3.5 h-3.5 text-warning"></i>
+                    Owner (Reference Client)
+                  </span>
+                  <span id="owner-status-badge" class="badge badge-xs badge-ghost">Not set</span>
+                </div>
+                <div class="flex gap-1.5 items-center">
+                  <select id="pack-owner-select" class="select select-bordered select-xs flex-1">
+                    <option value="">(None — Manual)</option>
+                  </select>
+                  <button id="btn-mirror-owner" type="button" class="btn btn-xs btn-warning btn-outline shrink-0" disabled title="Mirror Owner's exact loader, MC version, mods & resource packs">
+                    <i data-lucide="copy" class="w-3 h-3"></i>
+                    Mirror
+                  </button>
+                </div>
+                <p class="text-[10px] opacity-60 leading-tight">
+                  Auto-defaults loader, MC version &amp; Modrinth filters to Owner; Owner is exempt from strict quarantine.
+                </p>
               </div>
 
               <div class="grid grid-cols-2 gap-2 pt-1">
@@ -623,6 +650,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=7"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>

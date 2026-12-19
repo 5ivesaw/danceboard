@@ -17,6 +17,7 @@
     dirtyPack: false,
     lastSavedModsSig: '',
     openInspectClients: new Set(),
+    compatCache: new Map(),
     browse: {
       projectType: 'mod', // 'mod' | 'resourcepack'
       query: '',
@@ -220,7 +221,32 @@
     return (state.pack?.mods || []).some((m) => (typeof m === 'string' ? m : m.modrinth) === slug);
   }
 
-  function toggleModInPack(slug, title) {
+  async function checkModCompatibility(slug, loader, mc, projectType = 'mod') {
+    const key = `${projectType}:${slug}:${loader}:${mc}`;
+    if (state.compatCache.has(key)) return state.compatCache.get(key);
+    try {
+      let url;
+      if (projectType === 'resourcepack') {
+        url = `${MODRINTH_API}/project/${encodeURIComponent(slug)}/version?game_versions=${encodeURIComponent(JSON.stringify([mc]))}`;
+      } else {
+        url = `${MODRINTH_API}/project/${encodeURIComponent(slug)}/version?loaders=${encodeURIComponent(JSON.stringify([loader]))}&game_versions=${encodeURIComponent(JSON.stringify([mc]))}`;
+      }
+      const res = await fetch(url);
+      if (!res.ok) {
+        const fail = { ok: false, version: null };
+        state.compatCache.set(key, fail);
+        return fail;
+      }
+      const arr = await res.json();
+      const result = { ok: Array.isArray(arr) && arr.length > 0, version: (arr && arr[0]) || null };
+      state.compatCache.set(key, result);
+      return result;
+    } catch (_) {
+      return { ok: true, version: null };
+    }
+  }
+
+  async function toggleModInPack(slug, title) {
     if (state.browse.projectType === 'resourcepack') {
       state.pack.resource_packs = state.pack.resource_packs || [];
       const idx = state.pack.resource_packs.findIndex((r) => (typeof r === 'string' ? r : r.modrinth) === slug);
@@ -242,10 +268,27 @@
     if (idx >= 0) {
       state.pack.mods.splice(idx, 1);
       toast(`Removed ${title} from draft pack.`, 'info');
-    } else {
-      state.pack.mods.push({ modrinth: slug, side: 'both', optional: false });
-      toast(`Added ${title} — click Save & Publish to deploy.`, 'success');
+      markDirty();
+      renderPackForm();
+      renderBrowseCards();
+      return;
     }
+
+    const loader = $('pack-loader').value || 'fabric';
+    const mc = $('pack-mc').value.trim() || '1.20.1';
+    const compat = await checkModCompatibility(slug, loader, mc, 'mod');
+    if (!compat.ok) {
+      toast(`Blocked: "${title}" has no ${loader} ${mc} release (different loader/version only).`, 'error');
+      return;
+    }
+    const reqDeps = (compat.version?.dependencies || []).filter((d) => d.dependency_type === 'required').length;
+    state.pack.mods.push({ modrinth: slug, side: 'both', optional: false });
+    toast(
+      reqDeps > 0
+        ? `Added ${title} (${loader} ${mc}; ${reqDeps} required dep(s) will auto-resolve on publish!)`
+        : `Added ${title} (${loader} ${mc}) — click Save & Publish to deploy.`,
+      'success'
+    );
     markDirty();
     renderPackForm();
     renderBrowseCards();
@@ -264,7 +307,7 @@
     }
     $('search-filter-label').textContent = pType === 'resourcepack'
       ? `resourcepack · ${mc}`
-      : `${loader} · ${mc}`;
+      : `Strict: ${loader} · ${mc}`;
     $('category-chips').classList.toggle('hidden', pType === 'resourcepack');
 
     const offset = state.browse.page * PAGE_SIZE;
@@ -279,7 +322,14 @@
     try {
       const res = await fetch(url);
       const data = await res.json();
-      state.browse.hits = data.hits || [];
+      let hits = data.hits || [];
+      // Strictly verify each mod actually has a matching loader + mc_version build
+      // (Modrinth /search matches loader & version independently, which lets Forge-only 1.20.1 mods slip through!)
+      if (pType === 'mod' && hits.length > 0) {
+        const checks = await Promise.all(hits.map((h) => checkModCompatibility(h.slug, loader, mc, 'mod')));
+        hits = hits.filter((_, i) => checks[i].ok);
+      }
+      state.browse.hits = hits;
       state.browse.totalHits = Number(data.total_hits || 0);
       renderBrowseCards();
     } catch (e) {
@@ -332,6 +382,9 @@
           </div>
           <p class="text-xs opacity-80 line-clamp-2 min-h-[2rem]">${escapeHtml(hit.description || '')}</p>
           <div class="flex flex-wrap gap-1">
+            ${state.browse.projectType === 'mod'
+              ? `<span class="badge badge-xs badge-success badge-outline">✓ ${escapeHtml($('pack-loader').value || 'fabric')} ${escapeHtml($('pack-mc').value.trim() || '1.20.1')}</span>`
+              : `<span class="badge badge-xs badge-accent badge-outline">Resource Pack</span>`}
             ${cats.map((c) => `<span class="badge badge-xs badge-ghost">${escapeHtml(c)}</span>`).join('')}
           </div>
           <div class="card-actions justify-between items-center pt-1 mt-auto">
@@ -390,8 +443,8 @@
         </div>
       `;
 
-      $('modal-install-btn').addEventListener('click', () => {
-        toggleModInPack(hit.slug, proj.title || hit.title);
+      $('modal-install-btn').addEventListener('click', async () => {
+        await toggleModInPack(hit.slug, proj.title || hit.title);
         modal.close();
       });
     } catch (e) {
@@ -413,8 +466,11 @@
 
     $('header-pack-badge').textContent = `v${p.pack_version || 0}`;
     $('header-mode-badge').textContent = p.mode || 'strict';
-    $('search-filter-label').textContent = `${p.loader || 'fabric'} · ${p.mc_version || '1.20.1'}`;
+    $('search-filter-label').textContent = state.browse.projectType === 'resourcepack'
+      ? `resourcepack · ${p.mc_version || '1.20.1'}`
+      : `Strict: ${p.loader || 'fabric'} · ${p.mc_version || '1.20.1'}`;
     $('pack-dirty-badge').classList.toggle('hidden', !state.dirtyPack);
+    syncOwnerControls();
 
     const mods = Array.isArray(p.mods) ? p.mods : [];
     $('pack-mod-count').textContent = String(mods.length);
@@ -423,53 +479,52 @@
     tbody.innerHTML = '';
     if (mods.length === 0) {
       tbody.innerHTML = '<tr><td colspan="3" class="text-center text-xs opacity-60 py-5">No mods in pack yet.</td></tr>';
-      return;
+    } else {
+      mods.forEach((rawMod, idx) => {
+        const mod = typeof rawMod === 'string' ? { modrinth: rawMod, side: 'both' } : rawMod;
+        const tr = document.createElement('tr');
+        let badge = 'mr';
+        let label = mod.modrinth || '';
+        if (mod.url) { badge = 'url'; label = mod.url; }
+        else if (mod.custom) { badge = 'jar'; label = mod.custom; }
+
+        const tdName = document.createElement('td');
+        tdName.className = 'max-w-[140px] truncate';
+        tdName.innerHTML = `<span class="badge badge-xs badge-ghost mr-1">${badge}</span><span class="font-mono text-[11px]" title="${escapeHtml(label)}">${escapeHtml(label)}</span>`;
+
+        const tdSide = document.createElement('td');
+        const sel = document.createElement('select');
+        sel.className = 'select select-bordered select-xs';
+        ['both', 'client', 'server'].forEach((s) => {
+          const opt = document.createElement('option');
+          opt.value = s;
+          opt.textContent = s;
+          if ((mod.side || 'both') === s) opt.selected = true;
+          sel.appendChild(opt);
+        });
+        sel.addEventListener('change', () => {
+          state.pack.mods[idx] = { ...mod, side: sel.value };
+          markDirty();
+        });
+        tdSide.appendChild(sel);
+
+        const tdAct = document.createElement('td');
+        tdAct.className = 'text-right';
+        const del = document.createElement('button');
+        del.className = 'btn btn-ghost btn-xs text-error px-1';
+        del.textContent = '✕';
+        del.addEventListener('click', () => {
+          state.pack.mods.splice(idx, 1);
+          markDirty();
+          renderPackForm();
+          renderBrowseCards();
+        });
+        tdAct.appendChild(del);
+
+        tr.append(tdName, tdSide, tdAct);
+        tbody.appendChild(tr);
+      });
     }
-
-    mods.forEach((rawMod, idx) => {
-      const mod = typeof rawMod === 'string' ? { modrinth: rawMod, side: 'both' } : rawMod;
-      const tr = document.createElement('tr');
-      let badge = 'mr';
-      let label = mod.modrinth || '';
-      if (mod.url) { badge = 'url'; label = mod.url; }
-      else if (mod.custom) { badge = 'jar'; label = mod.custom; }
-
-      const tdName = document.createElement('td');
-      tdName.className = 'max-w-[140px] truncate';
-      tdName.innerHTML = `<span class="badge badge-xs badge-ghost mr-1">${badge}</span><span class="font-mono text-[11px]" title="${escapeHtml(label)}">${escapeHtml(label)}</span>`;
-
-      const tdSide = document.createElement('td');
-      const sel = document.createElement('select');
-      sel.className = 'select select-bordered select-xs';
-      ['both', 'client', 'server'].forEach((s) => {
-        const opt = document.createElement('option');
-        opt.value = s;
-        opt.textContent = s;
-        if ((mod.side || 'both') === s) opt.selected = true;
-        sel.appendChild(opt);
-      });
-      sel.addEventListener('change', () => {
-        state.pack.mods[idx] = { ...mod, side: sel.value };
-        markDirty();
-      });
-      tdSide.appendChild(sel);
-
-      const tdAct = document.createElement('td');
-      tdAct.className = 'text-right';
-      const del = document.createElement('button');
-      del.className = 'btn btn-ghost btn-xs text-error px-1';
-      del.textContent = '✕';
-      del.addEventListener('click', () => {
-        state.pack.mods.splice(idx, 1);
-        markDirty();
-        renderPackForm();
-        renderBrowseCards();
-      });
-      tdAct.appendChild(del);
-
-      tr.append(tdName, tdSide, tdAct);
-      tbody.appendChild(tr);
-    });
 
     // Render Active Resource Packs table
     const rps = Array.isArray(p.resource_packs) ? p.resource_packs : [];
@@ -537,6 +592,221 @@
     state.pack.skip_server_test = $('pack-skip-test').checked;
     state.pack.allowed_local_mods = $('pack-allowed-local').value
       .split(',').map((s) => s.trim()).filter(Boolean);
+    state.pack.owner_username = ($('pack-owner-select')?.value || '').trim();
+  }
+
+  // ==================== OWNER (REFERENCE CLIENT) & MIRROR ====================
+  function findOwnerClient() {
+    const owner = (state.pack?.owner_username || '').trim().toLowerCase();
+    if (!owner) return null;
+    return (state.relay.users || []).find((u) => (u.username || '').toLowerCase() === owner) || null;
+  }
+
+  function syncOwnerControls() {
+    const sel = $('pack-owner-select');
+    if (!sel) return;
+    const owner = (state.pack?.owner_username || '').trim();
+    const users = state.relay.users || [];
+
+    const seen = new Set();
+    sel.innerHTML = '<option value="">(None — Manual)</option>';
+    if (owner) {
+      const match = users.find((u) => (u.username || '').toLowerCase() === owner.toLowerCase());
+      const opt = document.createElement('option');
+      opt.value = match ? match.username : owner;
+      opt.textContent = match
+        ? `★ ${match.username} (${match.loader || 'fabric'} ${match.mc_version || '1.20.1'})`
+        : `★ ${owner} (offline)`;
+      sel.appendChild(opt);
+      seen.add(owner.toLowerCase());
+    }
+    users.forEach((u) => {
+      const low = (u.username || '').toLowerCase();
+      if (!low || seen.has(low)) return;
+      seen.add(low);
+      const opt = document.createElement('option');
+      opt.value = u.username;
+      opt.textContent = `${u.username} (${u.loader || 'fabric'} ${u.mc_version || '1.20.1'}${u.online ? '' : ', idle'})`;
+      sel.appendChild(opt);
+    });
+    if (owner) {
+      const matchedOpt = [...sel.options].find((o) => o.value.toLowerCase() === owner.toLowerCase());
+      if (matchedOpt) sel.value = matchedOpt.value;
+    }
+
+    const ownerUser = findOwnerClient();
+    const badge = $('owner-status-badge');
+    const pill = $('owner-filter-pill');
+    const mirrorBtn = $('btn-mirror-owner');
+
+    if (!owner) {
+      badge.className = 'badge badge-xs badge-ghost';
+      badge.textContent = 'Not set';
+      if (pill) pill.classList.add('hidden');
+      if (mirrorBtn) mirrorBtn.disabled = true;
+    } else if (ownerUser) {
+      const ldr = ownerUser.loader || 'fabric';
+      const mc = ownerUser.mc_version || '1.20.1';
+      badge.className = ownerUser.online ? 'badge badge-xs badge-success' : 'badge badge-xs badge-warning';
+      badge.textContent = `${ldr} ${mc}`;
+      if (pill) {
+        pill.textContent = `★ Owner: ${ownerUser.username}`;
+        pill.classList.remove('hidden');
+      }
+      if (mirrorBtn) mirrorBtn.disabled = false;
+    } else {
+      badge.className = 'badge badge-xs badge-ghost';
+      badge.textContent = 'Offline';
+      if (pill) {
+        pill.textContent = `★ Owner: ${owner}`;
+        pill.classList.remove('hidden');
+      }
+      if (mirrorBtn) mirrorBtn.disabled = true;
+    }
+  }
+
+  function applyOwnerDefaults(triggerBrowse = false) {
+    const ownerUser = findOwnerClient();
+    if (!ownerUser || !state.pack) return;
+    const ldr = (ownerUser.loader || 'fabric').toLowerCase();
+    const mc = (ownerUser.mc_version || '').trim();
+    let changed = false;
+
+    const loaderEl = $('pack-loader');
+    if (ldr && [...loaderEl.options].some((o) => o.value === ldr) && state.pack.loader !== ldr) {
+      state.pack.loader = ldr;
+      loaderEl.value = ldr;
+      changed = true;
+    }
+    if (mc && state.pack.mc_version !== mc) {
+      state.pack.mc_version = mc;
+      $('pack-mc').value = mc;
+      changed = true;
+    }
+    if (changed) {
+      $('search-filter-label').textContent = state.browse.projectType === 'resourcepack'
+        ? `resourcepack · ${state.pack.mc_version}`
+        : `Strict: ${state.pack.loader} · ${state.pack.mc_version}`;
+      if (triggerBrowse) {
+        state.browse.page = 0;
+        browseModrinth();
+      }
+    }
+  }
+
+  function setPackOwner(username) {
+    if (!state.pack) return;
+    const clean = (username || '').trim();
+    state.pack.owner_username = clean;
+    markDirty();
+    syncOwnerControls();
+    applyOwnerDefaults(true);
+    renderLiveUsers();
+    if (clean) {
+      const ownerUser = findOwnerClient();
+      const info = ownerUser ? ` (${ownerUser.loader || 'fabric'} ${ownerUser.mc_version || '1.20.1'})` : '';
+      toast(`Owner set to ${clean}${info}! Loader & Modrinth filter now default to them.`, 'success');
+    } else {
+      toast('Cleared Owner reference client.', 'info');
+    }
+  }
+
+  async function mirrorFromOwner() {
+    const ownerUser = findOwnerClient();
+    if (!ownerUser) {
+      toast('Owner must be online in Minecraft to mirror their mods & packs.', 'error');
+      return;
+    }
+    const btn = $('btn-mirror-owner');
+    if (btn) btn.disabled = true;
+    try {
+      const modHashMap = {
+        ...(ownerUser.synced_cache_hashes || {}),
+        ...(ownerUser.mods_folder_hashes || {}),
+      };
+      const rpHashMap = { ...(ownerUser.resourcepacks_folder_hashes || {}) };
+      const modHashes = [...new Set(Object.values(modHashMap).filter(Boolean))];
+      const rpHashes = [...new Set(Object.values(rpHashMap).filter(Boolean))];
+      const allHashes = [...new Set([...modHashes, ...rpHashes])];
+
+      if (allHashes.length === 0) {
+        toast(`Owner ${ownerUser.username} hasn't reported mod hashes yet (make sure they are running the latest alib-1.0.0.jar!).`, 'error');
+        return;
+      }
+
+      // Batch lookup SHA-1 hashes directly on Modrinth API
+      const vfRes = await fetch(`${MODRINTH_API}/version_files`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hashes: allHashes, algorithm: 'sha1' }),
+      });
+      if (!vfRes.ok) throw new Error(`Modrinth hash lookup HTTP ${vfRes.status}`);
+      const hashToVer = await vfRes.json();
+
+      const projectIds = [...new Set(Object.values(hashToVer).map((v) => v.project_id).filter(Boolean))];
+      const projMap = new Map();
+      if (projectIds.length > 0) {
+        const pRes = await fetch(`${MODRINTH_API}/projects?ids=${encodeURIComponent(JSON.stringify(projectIds))}`);
+        if (pRes.ok) {
+          const projs = await pRes.json();
+          projs.forEach((p) => projMap.set(p.id, p));
+        }
+      }
+
+      const nextMods = [];
+      const seenModSlugs = new Set();
+      const unmatchedModFiles = [];
+      for (const [fname, sha1] of Object.entries(modHashMap)) {
+        const ver = hashToVer[sha1];
+        const proj = ver ? projMap.get(ver.project_id) : null;
+        if (proj && proj.slug) {
+          if (!seenModSlugs.has(proj.slug)) {
+            seenModSlugs.add(proj.slug);
+            nextMods.push({ modrinth: proj.slug, side: 'both', optional: false });
+          }
+        } else if (!/^[0-9a-f]{12}\.jar$/i.test(fname)) {
+          unmatchedModFiles.push(fname);
+        }
+      }
+
+      const enabledRpSet = new Set(ownerUser.resource_packs || []);
+      const nextRps = [];
+      const seenRpSlugs = new Set();
+      const unmatchedRpFiles = [];
+      for (const [fname, sha1] of Object.entries(rpHashMap)) {
+        const ver = hashToVer[sha1];
+        const proj = ver ? projMap.get(ver.project_id) : null;
+        const isForce = enabledRpSet.has(`file/${fname}`);
+        if (proj && proj.slug) {
+          if (!seenRpSlugs.has(proj.slug)) {
+            seenRpSlugs.add(proj.slug);
+            nextRps.push({ modrinth: proj.slug, force_enable: isForce });
+          }
+        } else if (!/^rp-[0-9a-f]{12}\.zip$/i.test(fname)) {
+          unmatchedRpFiles.push(fname);
+        }
+      }
+
+      // Apply Owner's exact loader, MC version, mods, and resource packs
+      state.pack.loader = (ownerUser.loader || 'fabric').toLowerCase();
+      state.pack.mc_version = (ownerUser.mc_version || '1.20.1').trim();
+      state.pack.mods = nextMods;
+      state.pack.resource_packs = nextRps;
+      markDirty();
+      renderPackForm();
+      browseModrinth();
+
+      let summary = `Mirrored ${nextMods.length} mod(s) & ${nextRps.length} resource pack(s) from ${ownerUser.username} (${state.pack.loader} ${state.pack.mc_version}) — click Save & Publish!`;
+      if (unmatchedModFiles.length || unmatchedRpFiles.length) {
+        const extras = [...unmatchedModFiles, ...unmatchedRpFiles].join(', ');
+        summary += ` Note: non-Modrinth local file(s) need manual upload: ${extras}`;
+      }
+      toast(summary, 'success');
+    } catch (e) {
+      toast(`Mirror from Owner failed: ${e.message}`, 'error');
+    } finally {
+      if (btn) btn.disabled = !findOwnerClient();
+    }
   }
 
   async function savePack() {
@@ -660,6 +930,8 @@
       const syncEl = $('relay-last-sync');
       if (syncEl) syncEl.textContent = `Updated ${new Date().toLocaleTimeString()}`;
       renderLiveUsers();
+      syncOwnerControls();
+      applyOwnerDefaults(true);
       renderLiveMessages();
       if (state.logMode === 'client') renderLiveLogs();
       if (!silent) toast('Live status refreshed!', 'success');
@@ -704,9 +976,10 @@
       const rpFolder = Array.isArray(u.resourcepacks_folder) ? u.resourcepacks_folder : [];
       const ago = Math.max(0, Math.round((Date.now() - u.last_seen_ms) / 1000));
       const isOpen = state.openInspectClients.has(u.client_id);
+      const isOwner = (state.pack?.owner_username || '').trim().toLowerCase() === (u.username || '').toLowerCase();
 
       const card = document.createElement('div');
-      card.className = 'p-2.5 rounded-lg bg-base-200 border border-base-300 flex flex-col gap-2';
+      card.className = `p-2.5 rounded-lg bg-base-200 border ${isOwner ? 'border-warning/70' : 'border-base-300'} flex flex-col gap-2`;
       card.innerHTML = `
         <div class="flex items-center gap-2.5">
           <img src="https://mc-heads.net/avatar/${encodeURIComponent(u.username)}/32" alt="" class="w-8 h-8 rounded bg-base-300 shrink-0" loading="lazy" />
@@ -714,6 +987,8 @@
             <div class="flex flex-wrap items-center gap-1.5">
               <span class="w-2 h-2 rounded-full ${u.online ? 'bg-success' : 'bg-base-content/30'}"></span>
               <span class="text-xs font-semibold truncate">${escapeHtml(u.username)}</span>
+              ${isOwner ? '<span class="badge badge-xs badge-warning">★ Owner</span>' : ''}
+              <span class="badge badge-xs badge-primary badge-outline">${escapeHtml(u.loader || 'fabric')} ${escapeHtml(u.mc_version || '1.20.1')}</span>
               <span class="badge badge-xs badge-ghost">v${u.pack_version} · ${escapeHtml(u.sync_mode || '?')}</span>
               <span class="badge badge-xs badge-success badge-outline">${loadedMods.length} mods</span>
             </div>
@@ -722,6 +997,8 @@
             </div>
           </div>
           <div class="flex gap-1 shrink-0">
+            <button class="btn btn-xs ${isOwner ? 'btn-warning' : 'btn-ghost'} owner-btn" title="${isOwner ? 'Unset Owner' : 'Set as Owner (defaults loader, MC ver & mods)'}">${isOwner ? '★' : '☆'}</button>
+            ${isOwner ? '<button class="btn btn-xs btn-warning btn-outline mirror-btn" title="Mirror Owner\'s exact mods & loader into pack">Mirror</button>' : ''}
             <button class="btn btn-xs btn-ghost msg-btn" title="Send toast message">Msg</button>
             <button class="btn btn-xs btn-ghost reload-btn" title="Trigger seamless reload on this player">↻</button>
           </div>
@@ -766,6 +1043,13 @@
         if (detailsEl.open) state.openInspectClients.add(u.client_id);
         else state.openInspectClients.delete(u.client_id);
       });
+      card.querySelector('.owner-btn').addEventListener('click', () => {
+        setPackOwner(isOwner ? '' : u.username);
+      });
+      const mirrorBtn = card.querySelector('.mirror-btn');
+      if (mirrorBtn) {
+        mirrorBtn.addEventListener('click', () => mirrorFromOwner());
+      }
       card.querySelector('.msg-btn').addEventListener('click', () => {
         $('toast-target').value = u.username;
         $('toast-body').focus();
@@ -1228,6 +1512,8 @@
 
     $('btn-refresh-all').addEventListener('click', loadAllData);
     $('btn-save-pack').addEventListener('click', savePack);
+    $('pack-owner-select').addEventListener('change', () => setPackOwner($('pack-owner-select').value));
+    $('btn-mirror-owner').addEventListener('click', mirrorFromOwner);
     $('btn-save-overrides').addEventListener('click', saveOverrides);
     $('btn-add-server-row').addEventListener('click', () => appendServerRow());
     $('btn-add-lang-row').addEventListener('click', () => appendLangRow());
@@ -1330,7 +1616,9 @@
       .forEach((id) => $(id).addEventListener('change', () => {
         syncPackInputsToState();
         markDirty();
-        $('search-filter-label').textContent = `${state.pack.loader} · ${state.pack.mc_version}`;
+        $('search-filter-label').textContent = state.browse.projectType === 'resourcepack'
+          ? `resourcepack · ${state.pack.mc_version}`
+          : `Strict: ${state.pack.loader} · ${state.pack.mc_version}`;
         if (id === 'pack-loader' || id === 'pack-mc') {
           state.browse.page = 0;
           browseModrinth();
