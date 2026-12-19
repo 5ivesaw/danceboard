@@ -2,7 +2,9 @@
   'use strict';
 
   const STORAGE_KEY = 'alib_console_auth_v1';
+  const RELAY_STORAGE_KEY = 'alib_relay_cfg_v1';
   const MODRINTH_API = 'https://api.modrinth.com/v2';
+  const PAGE_SIZE = 12;
 
   const state = {
     repo: '5ivesaw/alib',
@@ -13,6 +15,26 @@
     overrides: null,
     overridesSha: null,
     dirtyPack: false,
+    browse: {
+      query: '',
+      category: '',
+      sort: 'downloads',
+      page: 0,
+      totalHits: 0,
+      hits: [],
+    },
+    relay: {
+      url: '',
+      adminKey: '',
+      connected: false,
+      users: [],
+      messages: [],
+      logs: [],
+    },
+    logMode: 'client', // 'client' | 'ci'
+    ciRuns: [],
+    ciStepsHtml: '',
+    pollTimer: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -24,6 +46,21 @@
     el.textContent = msg;
     $('toast-container').appendChild(el);
     setTimeout(() => el.remove(), 4500);
+  }
+
+  function escapeHtml(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function formatCompact(n) {
+    const num = Number(n || 0);
+    if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
+    if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
+    return String(num);
   }
 
   function b64EncodeUtf8(str) {
@@ -66,10 +103,7 @@
   async function getRepoFile(filePath, ref) {
     const q = ref ? `?ref=${encodeURIComponent(ref)}` : '';
     const data = await ghApi(`/repos/${state.repo}/contents/${filePath}${q}`);
-    return {
-      sha: data.sha,
-      text: b64DecodeUtf8(data.content),
-    };
+    return { sha: data.sha, text: b64DecodeUtf8(data.content) };
   }
 
   async function putRepoFile(filePath, contentBase64, message, sha) {
@@ -104,6 +138,25 @@
     }
   }
 
+  function loadRelayConfig() {
+    try {
+      const raw = localStorage.getItem(RELAY_STORAGE_KEY);
+      if (!raw) return;
+      const p = JSON.parse(raw);
+      state.relay.url = (p.url || '').replace(/\/+$/, '');
+      state.relay.adminKey = p.adminKey || '';
+      $('relay-url-input').value = state.relay.url;
+      $('relay-key-input').value = state.relay.adminKey;
+    } catch (_) {}
+  }
+
+  function saveRelayConfig() {
+    localStorage.setItem(RELAY_STORAGE_KEY, JSON.stringify({
+      url: state.relay.url,
+      adminKey: state.relay.adminKey,
+    }));
+  }
+
   function showApp() {
     $('auth-view').classList.add('hidden');
     $('app-view').classList.remove('hidden');
@@ -111,12 +164,33 @@
     $('link-actions-page').href = `https://github.com/${state.repo}/releases/tag/latest-server`;
     $('link-dist-release').href = `https://github.com/${state.distRepo}/releases/tag/latest`;
     lucide.createIcons();
+    startBackgroundPoller();
   }
 
   function showAuth() {
+    stopBackgroundPoller();
     $('app-view').classList.add('hidden');
     $('auth-view').classList.remove('hidden');
     lucide.createIcons();
+  }
+
+  function startBackgroundPoller() {
+    stopBackgroundPoller();
+    state.pollTimer = setInterval(() => {
+      if (state.relay.url && state.relay.adminKey) {
+        pollRelayState(true);
+      }
+      if (state.logMode === 'ci' || state.ciRuns.some((r) => r.status !== 'completed')) {
+        loadWorkflowRuns(true);
+      }
+    }, 5000);
+  }
+
+  function stopBackgroundPoller() {
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
   }
 
   async function loadAllData() {
@@ -131,14 +205,184 @@
       state.overridesSha = ovFile.sha;
       state.dirtyPack = false;
 
+      if (!state.relay.url && state.overrides.relay_url) {
+        state.relay.url = state.overrides.relay_url.replace(/\/+$/, '');
+        $('relay-url-input').value = state.relay.url;
+      }
+
       renderPackForm();
       renderOverridesForm();
-      await Promise.all([loadWorkflowRuns(), loadRollbackHistory()]);
+      await Promise.all([
+        browseModrinth(),
+        loadWorkflowRuns(false),
+        loadRollbackHistory(),
+        state.relay.url && state.relay.adminKey ? pollRelayState(true) : Promise.resolve(),
+      ]);
     } catch (e) {
       toast(`Failed to load repo data: ${e.message}`, 'error');
     }
   }
 
+  function isModInPack(slug) {
+    return (state.pack?.mods || []).some((m) => (typeof m === 'string' ? m : m.modrinth) === slug);
+  }
+
+  function toggleModInPack(slug, title) {
+    state.pack.mods = state.pack.mods || [];
+    const idx = state.pack.mods.findIndex((m) => (typeof m === 'string' ? m : m.modrinth) === slug);
+    if (idx >= 0) {
+      state.pack.mods.splice(idx, 1);
+      toast(`Removed ${title} from draft pack.`, 'info');
+    } else {
+      state.pack.mods.push({ modrinth: slug, side: 'both', optional: false });
+      toast(`Added ${title} — click Save & Publish to deploy.`, 'success');
+    }
+    markDirty();
+    renderPackForm();
+    renderBrowseCards();
+  }
+
+  // ==================== FULL MODRINTH DISCOVER BROWSER ====================
+  async function browseModrinth() {
+    const loader = $('pack-loader').value || 'fabric';
+    const mc = $('pack-mc').value.trim() || '1.20.1';
+    const facetsArr = [[`categories:${loader}`], [`versions:${mc}`], ['project_type:mod']];
+    if (state.browse.category) {
+      facetsArr.push([`categories:${state.browse.category}`]);
+    }
+    const offset = state.browse.page * PAGE_SIZE;
+    const url = `${MODRINTH_API}/search?query=${encodeURIComponent(state.browse.query)}`
+      + `&facets=${encodeURIComponent(JSON.stringify(facetsArr))}`
+      + `&index=${encodeURIComponent(state.browse.sort)}`
+      + `&limit=${PAGE_SIZE}&offset=${offset}`;
+
+    const container = $('modrinth-results');
+    container.innerHTML = '<div class="col-span-full flex justify-center py-10"><span class="loading loading-spinner loading-md"></span></div>';
+
+    try {
+      const res = await fetch(url);
+      const data = await res.json();
+      state.browse.hits = data.hits || [];
+      state.browse.totalHits = Number(data.total_hits || 0);
+      renderBrowseCards();
+    } catch (e) {
+      container.innerHTML = `<div class="col-span-full text-xs text-error text-center py-8">Modrinth browse failed: ${escapeHtml(e.message)}</div>`;
+    }
+  }
+
+  function renderBrowseCards() {
+    const container = $('modrinth-results');
+    const hits = state.browse.hits || [];
+    container.innerHTML = '';
+
+    const totalPages = Math.max(1, Math.ceil(state.browse.totalHits / PAGE_SIZE));
+    $('page-indicator').textContent = `Page ${state.browse.page + 1} of ${totalPages} (${state.browse.totalHits.toLocaleString()} mods)`;
+    $('btn-page-prev').disabled = state.browse.page <= 0;
+    $('btn-page-next').disabled = (state.browse.page + 1) >= totalPages;
+
+    if (hits.length === 0) {
+      container.innerHTML = '<p class="col-span-full text-xs opacity-60 text-center py-8">No mods found for those filters.</p>';
+      return;
+    }
+
+    hits.forEach((hit) => {
+      const added = isModInPack(hit.slug);
+      const banner = hit.featured_gallery || (Array.isArray(hit.gallery) && hit.gallery[0]) || '';
+      const cats = (hit.display_categories || hit.categories || []).slice(0, 3);
+
+      const card = document.createElement('div');
+      card.className = 'card card-compact bg-base-200/70 border border-base-300 overflow-hidden hover:border-primary/60 transition-colors';
+
+      const bannerHtml = banner
+        ? `<figure class="h-28 w-full bg-base-300 overflow-hidden cursor-pointer mod-open-detail">
+             <img src="${escapeHtml(banner)}" alt="" class="w-full h-full object-cover" loading="lazy" />
+           </figure>`
+        : '';
+
+      const iconHtml = hit.icon_url
+        ? `<img src="${escapeHtml(hit.icon_url)}" alt="" class="w-11 h-11 rounded-lg object-cover bg-base-300 shrink-0 cursor-pointer mod-open-detail" loading="lazy" />`
+        : `<div class="w-11 h-11 rounded-lg bg-base-300 shrink-0 flex items-center justify-center font-bold text-sm">${escapeHtml((hit.title || '?')[0])}</div>`;
+
+      card.innerHTML = `
+        ${bannerHtml}
+        <div class="card-body p-3 gap-2">
+          <div class="flex items-start gap-2.5">
+            ${iconHtml}
+            <div class="flex-1 min-w-0">
+              <h3 class="font-semibold text-sm leading-tight truncate cursor-pointer hover:text-primary mod-open-detail" title="${escapeHtml(hit.title)}">${escapeHtml(hit.title)}</h3>
+              <div class="text-[11px] opacity-65 truncate">by ${escapeHtml(hit.author || 'unknown')} · ${formatCompact(hit.downloads)} dl · ${formatCompact(hit.follows)} ★</div>
+            </div>
+          </div>
+          <p class="text-xs opacity-80 line-clamp-2 min-h-[2rem]">${escapeHtml(hit.description || '')}</p>
+          <div class="flex flex-wrap gap-1">
+            ${cats.map((c) => `<span class="badge badge-xs badge-ghost">${escapeHtml(c)}</span>`).join('')}
+          </div>
+          <div class="card-actions justify-between items-center pt-1 mt-auto">
+            <button type="button" class="btn btn-xs btn-ghost mod-open-detail">Details</button>
+            <button type="button" class="btn btn-xs ${added ? 'btn-success btn-outline' : 'btn-primary'} mod-toggle-btn">
+              ${added ? '✓ Installed (Remove)' : '+ Install'}
+            </button>
+          </div>
+        </div>
+      `;
+
+      card.querySelectorAll('.mod-open-detail').forEach((el) => {
+        el.addEventListener('click', () => openModDetailModal(hit));
+      });
+      card.querySelector('.mod-toggle-btn').addEventListener('click', () => {
+        toggleModInPack(hit.slug, hit.title);
+      });
+      container.appendChild(card);
+    });
+  }
+
+  async function openModDetailModal(hit) {
+    const modal = $('mod-detail-modal');
+    const body = $('mod-detail-body');
+    body.innerHTML = '<div class="flex justify-center py-8"><span class="loading loading-spinner loading-md"></span></div>';
+    modal.showModal();
+
+    try {
+      const res = await fetch(`${MODRINTH_API}/project/${encodeURIComponent(hit.slug)}`);
+      const proj = await res.json();
+      const gallery = (proj.gallery || []).slice(0, 4);
+      const added = isModInPack(hit.slug);
+
+      body.innerHTML = `
+        <div class="flex items-center gap-3 pr-6">
+          ${proj.icon_url ? `<img src="${escapeHtml(proj.icon_url)}" class="w-14 h-14 rounded-xl bg-base-300 object-cover" />` : ''}
+          <div class="min-w-0 flex-1">
+            <h3 class="font-bold text-lg leading-tight">${escapeHtml(proj.title || hit.title)}</h3>
+            <p class="text-xs opacity-70">${escapeHtml(proj.slug)} · Client: <b>${escapeHtml(proj.client_side)}</b> · Server: <b>${escapeHtml(proj.server_side)}</b> · ${formatCompact(proj.downloads)} downloads</p>
+          </div>
+        </div>
+        <p class="text-sm opacity-90">${escapeHtml(proj.description || '')}</p>
+        ${gallery.length ? `
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            ${gallery.map((g) => `<img src="${escapeHtml(g.url)}" alt="${escapeHtml(g.title || '')}" class="w-full h-36 object-cover rounded-lg border border-base-300" loading="lazy" />`).join('')}
+          </div>
+        ` : ''}
+        <div class="flex flex-wrap gap-1.5">
+          ${(proj.categories || []).map((c) => `<span class="badge badge-sm badge-ghost">${escapeHtml(c)}</span>`).join('')}
+        </div>
+        <div class="modal-action mt-2">
+          <a href="https://modrinth.com/mod/${encodeURIComponent(proj.slug)}" target="_blank" rel="noopener" class="btn btn-sm btn-ghost">Open on Modrinth ↗</a>
+          <button id="modal-install-btn" type="button" class="btn btn-sm ${added ? 'btn-error btn-outline' : 'btn-primary'}">
+            ${added ? 'Remove from Pack' : 'Install into Pack'}
+          </button>
+        </div>
+      `;
+
+      $('modal-install-btn').addEventListener('click', () => {
+        toggleModInPack(hit.slug, proj.title || hit.title);
+        modal.close();
+      });
+    } catch (e) {
+      body.innerHTML = `<p class="text-xs text-error">Could not load mod details: ${escapeHtml(e.message)}</p>`;
+    }
+  }
+
+  // ==================== PACK FORM ====================
   function renderPackForm() {
     const p = state.pack || {};
     $('pack-mode').value = p.mode || 'strict';
@@ -161,22 +405,21 @@
     const tbody = $('pack-mods-tbody');
     tbody.innerHTML = '';
     if (mods.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="4" class="text-center text-xs opacity-60 py-6">No mods in pack yet. Search Modrinth or upload a jar.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="3" class="text-center text-xs opacity-60 py-5">No mods in pack yet.</td></tr>';
       return;
     }
 
     mods.forEach((rawMod, idx) => {
       const mod = typeof rawMod === 'string' ? { modrinth: rawMod, side: 'both' } : rawMod;
       const tr = document.createElement('tr');
-
-      let badge = 'modrinth';
+      let badge = 'mr';
       let label = mod.modrinth || '';
       if (mod.url) { badge = 'url'; label = mod.url; }
-      else if (mod.custom) { badge = 'custom'; label = mod.custom; }
+      else if (mod.custom) { badge = 'jar'; label = mod.custom; }
 
       const tdName = document.createElement('td');
-      tdName.className = 'max-w-[220px] truncate';
-      tdName.innerHTML = `<span class="badge badge-xs badge-ghost mr-1.5">${badge}</span><span class="font-mono text-xs" title="${escapeHtml(label)}">${escapeHtml(label)}</span>`;
+      tdName.className = 'max-w-[140px] truncate';
+      tdName.innerHTML = `<span class="badge badge-xs badge-ghost mr-1">${badge}</span><span class="font-mono text-[11px]" title="${escapeHtml(label)}">${escapeHtml(label)}</span>`;
 
       const tdSide = document.createElement('td');
       const sel = document.createElement('select');
@@ -194,30 +437,20 @@
       });
       tdSide.appendChild(sel);
 
-      const tdOpt = document.createElement('td');
-      const chk = document.createElement('input');
-      chk.type = 'checkbox';
-      chk.className = 'checkbox checkbox-xs';
-      chk.checked = Boolean(mod.optional);
-      chk.addEventListener('change', () => {
-        state.pack.mods[idx] = { ...mod, optional: chk.checked };
-        markDirty();
-      });
-      tdOpt.appendChild(chk);
-
       const tdAct = document.createElement('td');
       tdAct.className = 'text-right';
       const del = document.createElement('button');
-      del.className = 'btn btn-ghost btn-xs text-error';
-      del.textContent = 'Remove';
+      del.className = 'btn btn-ghost btn-xs text-error px-1';
+      del.textContent = '✕';
       del.addEventListener('click', () => {
         state.pack.mods.splice(idx, 1);
         markDirty();
         renderPackForm();
+        renderBrowseCards();
       });
       tdAct.appendChild(del);
 
-      tr.append(tdName, tdSide, tdOpt, tdAct);
+      tr.append(tdName, tdSide, tdAct);
       tbody.appendChild(tr);
     });
   }
@@ -236,9 +469,7 @@
     state.pack.resolve_dependencies = $('pack-resolve-deps').checked;
     state.pack.skip_server_test = $('pack-skip-test').checked;
     state.pack.allowed_local_mods = $('pack-allowed-local').value
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+      .split(',').map((s) => s.trim()).filter(Boolean);
   }
 
   async function savePack() {
@@ -247,18 +478,17 @@
     const btn = $('btn-save-pack');
     btn.disabled = true;
     try {
-      const text = JSON.stringify(state.pack, null, 2) + '\n';
       const res = await putRepoFile(
         'pack/pack.json',
-        b64EncodeUtf8(text),
+        b64EncodeUtf8(JSON.stringify(state.pack, null, 2) + '\n'),
         `pack: update v${state.pack.pack_version} (${(state.pack.mods || []).length} mods)`,
         state.packSha
       );
       state.packSha = res.content.sha;
       state.dirtyPack = false;
       renderPackForm();
-      toast(`Committed pack v${state.pack.pack_version}! GitHub Actions is verifying & publishing.`, 'success');
-      setTimeout(loadWorkflowRuns, 2500);
+      toast(`Committed pack v${state.pack.pack_version}! GitHub Actions is running the boot test & publishing.`, 'success');
+      setTimeout(() => loadWorkflowRuns(false), 2500);
     } catch (e) {
       toast(`Save failed: ${e.message}`, 'error');
     } finally {
@@ -266,101 +496,38 @@
     }
   }
 
-  // Modrinth Search
-  async function searchModrinth(query) {
-    const loader = $('pack-loader').value || 'fabric';
-    const mc = $('pack-mc').value.trim() || '1.20.1';
-    const facets = JSON.stringify([[`categories:${loader}`], [`versions:${mc}`], ['project_type:mod']]);
-    const url = `${MODRINTH_API}/search?query=${encodeURIComponent(query)}&facets=${encodeURIComponent(facets)}&limit=12`;
-
-    const container = $('modrinth-results');
-    container.innerHTML = '<div class="flex justify-center py-6"><span class="loading loading-spinner loading-sm"></span></div>';
-
-    try {
-      const res = await fetch(url);
-      const data = await res.json();
-      const hits = data.hits || [];
-      container.innerHTML = '';
-      if (hits.length === 0) {
-        container.innerHTML = `<p class="text-xs opacity-60 text-center py-4">No ${loader} ${mc} mods found for "${escapeHtml(query)}".</p>`;
-        return;
-      }
-
-      hits.forEach((hit) => {
-        const row = document.createElement('div');
-        row.className = 'flex items-center gap-3 p-2 rounded-lg bg-base-200/70 border border-base-300';
-        const iconSrc = hit.icon_url || '';
-        const img = iconSrc
-          ? `<img src="${escapeHtml(iconSrc)}" alt="" class="w-9 h-9 rounded object-cover shrink-0 bg-base-300" loading="lazy" />`
-          : `<div class="w-9 h-9 rounded bg-base-300 shrink-0 flex items-center justify-center text-xs font-bold">${escapeHtml((hit.title || '?')[0])}</div>`;
-
-        row.innerHTML = `
-          ${img}
-          <div class="flex-1 min-w-0">
-            <div class="text-xs font-semibold truncate">${escapeHtml(hit.title)}</div>
-            <div class="text-[11px] opacity-70 truncate">${escapeHtml(hit.description || '')}</div>
-            <div class="text-[10px] opacity-50">${escapeHtml(hit.slug)} · ${Number(hit.downloads || 0).toLocaleString()} downloads</div>
-          </div>
-          <button class="btn btn-xs btn-primary shrink-0">Add</button>
-        `;
-        row.querySelector('button').addEventListener('click', () => {
-          state.pack.mods = state.pack.mods || [];
-          const exists = state.pack.mods.some((m) => (typeof m === 'string' ? m : m.modrinth) === hit.slug);
-          if (exists) {
-            toast(`${hit.title} is already in your pack.`, 'info');
-            return;
-          }
-          state.pack.mods.push({ modrinth: hit.slug, side: 'both', optional: false });
-          markDirty();
-          renderPackForm();
-          toast(`Added ${hit.title} (click Save & Publish to deploy).`, 'success');
-        });
-        container.appendChild(row);
-      });
-    } catch (e) {
-      container.innerHTML = `<p class="text-xs text-error text-center py-4">Search error: ${escapeHtml(e.message)}</p>`;
-    }
-  }
-
-  // Custom .jar upload straight to pack/custom/
   async function uploadCustomJar(file) {
     if (!file || !file.name.endsWith('.jar')) {
       toast('Please choose a .jar file.', 'error');
       return;
     }
     if (file.size > 25 * 1024 * 1024) {
-      toast('File exceeds 25 MB browser API limit. Push via git or use a direct URL.', 'error');
+      toast('File exceeds 25 MB browser API limit. Use a direct URL or git push.', 'error');
       return;
     }
     const prog = $('upload-progress');
     prog.classList.remove('hidden');
     prog.textContent = `Uploading ${file.name}...`;
-
     try {
-      const buf = await file.arrayBuffer();
-      const bytes = new Uint8Array(buf);
+      const bytes = new Uint8Array(await file.arrayBuffer());
       let bin = '';
       for (let i = 0; i < bytes.length; i += 0x8000) {
         bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
       }
-      const b64 = btoa(bin);
       const targetPath = `pack/custom/${file.name}`;
-
       let existingSha = null;
       try {
-        const ex = await ghApi(`/repos/${state.repo}/contents/${targetPath}`);
-        existingSha = ex.sha;
+        existingSha = (await ghApi(`/repos/${state.repo}/contents/${targetPath}`)).sha;
       } catch (_) {}
 
-      await putRepoFile(targetPath, b64, `pack: upload custom jar ${file.name}`, existingSha);
-
+      await putRepoFile(targetPath, btoa(bin), `pack: upload custom jar ${file.name}`, existingSha);
       state.pack.mods = state.pack.mods || [];
       if (!state.pack.mods.some((m) => m.custom === file.name)) {
         state.pack.mods.push({ custom: file.name, side: 'both', optional: false });
         markDirty();
         renderPackForm();
       }
-      toast(`Uploaded ${file.name} to pack/custom/! Click Save & Publish to deploy.`, 'success');
+      toast(`Uploaded ${file.name}! Click Save & Publish to deploy.`, 'success');
     } catch (e) {
       toast(`Upload failed: ${e.message}`, 'error');
     } finally {
@@ -368,7 +535,235 @@
     }
   }
 
-  // Client Overrides Editor
+  // ==================== LIVE RELAY: USERS, LOGS & TWO-WAY TOASTS ====================
+  async function relayFetch(path, opts = {}) {
+    if (!state.relay.url || !state.relay.adminKey) {
+      throw new Error('Relay URL and Admin Key are required');
+    }
+    const res = await fetch(`${state.relay.url}${path}`, {
+      ...opts,
+      headers: {
+        'X-Admin-Key': state.relay.adminKey,
+        ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(opts.headers || {}),
+      },
+    });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const j = await res.json();
+        if (j.error) msg = j.error;
+      } catch (_) {}
+      throw new Error(msg);
+    }
+    return res.json();
+  }
+
+  async function pollRelayState(silent = false) {
+    try {
+      const data = await relayFetch('/api/admin/state');
+      state.relay.connected = true;
+      state.relay.users = data.users || [];
+      state.relay.messages = data.messages || [];
+      state.relay.logs = data.logs || [];
+
+      $('relay-status-badge').className = 'badge badge-xs badge-success';
+      $('relay-status-badge').textContent = 'Connected';
+      renderLiveUsers();
+      renderLiveMessages();
+      if (state.logMode === 'client') renderLiveLogs();
+      if (!silent) toast('Connected to Live Relay!', 'success');
+    } catch (e) {
+      state.relay.connected = false;
+      $('relay-status-badge').className = 'badge badge-xs badge-error';
+      $('relay-status-badge').textContent = 'Offline';
+      if (!silent) toast(`Relay error: ${e.message}`, 'error');
+    }
+  }
+
+  function renderLiveUsers() {
+    const users = state.relay.users || [];
+    const onlineCount = users.filter((u) => u.online).length;
+    $('live-user-count').textContent = String(onlineCount);
+    $('header-online-count').textContent = `${onlineCount} online`;
+
+    // Sync target dropdown while keeping current selection
+    const sel = $('toast-target');
+    const prevVal = sel.value;
+    sel.innerHTML = '<option value="all">Everyone Online</option>';
+    users.forEach((u) => {
+      const opt = document.createElement('option');
+      opt.value = u.username;
+      opt.textContent = `${u.username}${u.online ? '' : ' (idle)'}`;
+      sel.appendChild(opt);
+    });
+    if ([...sel.options].some((o) => o.value === prevVal)) sel.value = prevVal;
+
+    const list = $('live-users-list');
+    list.innerHTML = '';
+    if (users.length === 0) {
+      list.innerHTML = '<p class="text-xs opacity-60 py-4 text-center">No players connected yet.</p>';
+      return;
+    }
+
+    users.forEach((u) => {
+      const row = document.createElement('div');
+      row.className = 'flex items-center gap-2.5 p-2 rounded-lg bg-base-200 border border-base-300';
+      const ago = Math.max(0, Math.round((Date.now() - u.last_seen_ms) / 1000));
+      row.innerHTML = `
+        <img src="https://mc-heads.net/avatar/${encodeURIComponent(u.username)}/32" alt="" class="w-8 h-8 rounded bg-base-300 shrink-0" loading="lazy" />
+        <div class="flex-1 min-w-0">
+          <div class="flex items-center gap-1.5">
+            <span class="w-2 h-2 rounded-full ${u.online ? 'bg-success' : 'bg-base-content/30'}"></span>
+            <span class="text-xs font-semibold truncate">${escapeHtml(u.username)}</span>
+            <span class="badge badge-xs badge-ghost">v${u.pack_version}</span>
+          </div>
+          <div class="text-[11px] opacity-65 truncate">${escapeHtml(u.server || u.screen || 'in_game')} · ${ago}s ago</div>
+        </div>
+        <button class="btn btn-xs btn-ghost">Message</button>
+      `;
+      row.querySelector('button').addEventListener('click', () => {
+        $('toast-target').value = u.username;
+        $('toast-body').focus();
+      });
+      list.appendChild(row);
+    });
+  }
+
+  function renderLiveMessages() {
+    const msgs = state.relay.messages || [];
+    const wrap = $('live-messages-list');
+    wrap.innerHTML = '';
+    if (msgs.length === 0) {
+      wrap.innerHTML = '<p class="text-xs opacity-60 py-4 text-center">No notifications sent yet.</p>';
+      return;
+    }
+    msgs.forEach((m) => {
+      const card = document.createElement('div');
+      card.className = 'p-2.5 rounded-lg bg-base-200 border border-base-300 flex flex-col gap-1.5';
+      const repliesHtml = (m.replies || []).map((r) => `
+        <div class="flex items-start gap-2 pl-3 border-l-2 border-primary/60 mt-1">
+          <img src="https://mc-heads.net/avatar/${encodeURIComponent(r.username)}/20" class="w-5 h-5 rounded shrink-0 mt-0.5" />
+          <div class="text-xs min-w-0">
+            <span class="font-semibold text-primary">${escapeHtml(r.username)}:</span>
+            <span>${escapeHtml(r.text)}</span>
+            <span class="text-[10px] opacity-50 ml-1">${new Date(r.ts).toLocaleTimeString()}</span>
+          </div>
+        </div>
+      `).join('');
+
+      card.innerHTML = `
+        <div class="flex items-center justify-between gap-2 text-[11px]">
+          <span class="font-semibold text-warning">${escapeHtml(m.title)}</span>
+          <span class="opacity-60">→ ${escapeHtml(m.target)} · ${new Date(m.ts).toLocaleTimeString()}</span>
+        </div>
+        <div class="text-xs">${escapeHtml(m.body)}</div>
+        ${repliesHtml}
+      `;
+      wrap.appendChild(card);
+    });
+  }
+
+  function renderLiveLogs() {
+    const box = $('live-logs-box');
+    if (state.logMode === 'ci') {
+      box.innerHTML = state.ciStepsHtml || '<div class="opacity-60">No CI job steps loaded yet.</div>';
+      return;
+    }
+    const logs = state.relay.logs || [];
+    if (logs.length === 0) {
+      box.innerHTML = '<div class="opacity-60">No client relay events yet.</div>';
+      return;
+    }
+    box.innerHTML = logs.map((l) => {
+      const color = l.level === 'reply' ? 'text-success'
+        : l.level === 'notify' ? 'text-warning'
+        : l.level === 'error' ? 'text-error'
+        : 'text-info';
+      return `<div class="leading-snug"><span class="opacity-50">[${new Date(l.ts).toLocaleTimeString()}]</span> <span class="${color}">[${escapeHtml(l.source)}]</span> ${escapeHtml(l.message)}</div>`;
+    }).join('');
+  }
+
+  async function sendLiveToast() {
+    const body = $('toast-body').value.trim();
+    if (!body) {
+      toast('Enter a message first.', 'error');
+      return;
+    }
+    try {
+      await relayFetch('/api/admin/notify', {
+        method: 'POST',
+        body: JSON.stringify({
+          target: $('toast-target').value || 'all',
+          title: $('toast-title').value.trim() || 'Server Notice',
+          body,
+          duration_seconds: Number($('toast-duration').value || 14),
+          allow_reply: $('toast-allow-reply').checked,
+        }),
+      });
+      $('toast-body').value = '';
+      toast('Notification sent to Minecraft!', 'success');
+      await pollRelayState(true);
+    } catch (e) {
+      toast(`Send failed: ${e.message}`, 'error');
+    }
+  }
+
+  async function sendGitHubBroadcastToast() {
+    const body = $('toast-body').value.trim();
+    if (!body) {
+      toast('Enter a message first.', 'error');
+      return;
+    }
+    const ov = {
+      ...(state.overrides || { schema: 1 }),
+      enabled: true,
+      broadcast_toast: {
+        id: `bc-${Date.now()}`,
+        title: $('toast-title').value.trim() || 'Server Notice',
+        body,
+        duration_seconds: Number($('toast-duration').value || 14),
+        allow_reply: false,
+      },
+    };
+    try {
+      const res = await putRepoFile(
+        'pack/overrides.json',
+        b64EncodeUtf8(JSON.stringify(ov, null, 2) + '\n'),
+        'pack: push broadcast toast',
+        state.overridesSha
+      );
+      state.overrides = ov;
+      state.overridesSha = res.content.sha;
+      $('toast-body').value = '';
+      toast('Broadcast toast committed! Actions is publishing to alib-dist.', 'success');
+    } catch (e) {
+      toast(`Broadcast failed: ${e.message}`, 'error');
+    }
+  }
+
+  async function saveRelayUrlToOverrides() {
+    const url = $('relay-url-input').value.trim().replace(/\/+$/, '');
+    const ov = {
+      ...(state.overrides || { schema: 1 }),
+      relay_url: url,
+    };
+    try {
+      const res = await putRepoFile(
+        'pack/overrides.json',
+        b64EncodeUtf8(JSON.stringify(ov, null, 2) + '\n'),
+        url ? 'pack: configure live relay url' : 'pack: clear live relay url',
+        state.overridesSha
+      );
+      state.overrides = ov;
+      state.overridesSha = res.content.sha;
+      toast('Saved relay_url to pack/overrides.json! Friends will connect after publish.', 'success');
+    } catch (e) {
+      toast(`Failed to save relay URL: ${e.message}`, 'error');
+    }
+  }
+
+  // ==================== OVERRIDES TAB ====================
   function renderOverridesForm() {
     const ov = state.overrides || {};
     $('ov-enabled').checked = Boolean(ov.enabled);
@@ -439,6 +834,8 @@
       auto_servers: autoServers,
       lang_overrides: langOverrides,
       options_overrides: state.overrides?.options_overrides || {},
+      relay_url: state.overrides?.relay_url || state.relay.url || '',
+      ...(state.overrides?.broadcast_toast ? { broadcast_toast: state.overrides.broadcast_toast } : {}),
     };
 
     const btn = $('btn-save-overrides');
@@ -453,7 +850,7 @@
       state.overrides = ov;
       state.overridesSha = res.content.sha;
       toast('Saved overrides.json! Publishing via GitHub Actions.', 'success');
-      setTimeout(loadWorkflowRuns, 2500);
+      setTimeout(() => loadWorkflowRuns(false), 2500);
     } catch (e) {
       toast(`Failed to save overrides: ${e.message}`, 'error');
     } finally {
@@ -461,17 +858,19 @@
     }
   }
 
-  // GitHub Actions & Rollback
-  async function loadWorkflowRuns() {
+  // ==================== CI RUNS, LIVE STEPS & ROLLBACK ====================
+  async function loadWorkflowRuns(silent = false) {
     try {
       const data = await ghApi(`/repos/${state.repo}/actions/runs?per_page=10`);
+      const runs = data.workflow_runs || [];
+      state.ciRuns = runs;
       const tbody = $('actions-runs-tbody');
       tbody.innerHTML = '';
-      const runs = data.workflow_runs || [];
       if (runs.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="4" class="text-center text-xs opacity-60 py-6">No workflow runs yet.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="4" class="text-center text-xs opacity-60 py-6">No runs yet.</td></tr>';
         return;
       }
+
       runs.forEach((run) => {
         const status = run.status === 'completed' ? (run.conclusion || 'unknown') : run.status;
         const badgeCls = status === 'success' ? 'badge-success'
@@ -482,13 +881,41 @@
           <td class="text-xs font-medium">${escapeHtml(run.name)}</td>
           <td><span class="badge badge-xs ${badgeCls}">${escapeHtml(status)}</span></td>
           <td class="text-xs opacity-70">${new Date(run.created_at).toLocaleString()}</td>
-          <td class="text-right"><a href="${escapeHtml(run.html_url)}" target="_blank" rel="noopener" class="link link-primary text-xs">Open</a></td>
+          <td class="text-right flex justify-end gap-2">
+            <button class="btn btn-ghost btn-xs step-btn">Steps</button>
+            <a href="${escapeHtml(run.html_url)}" target="_blank" rel="noopener" class="btn btn-ghost btn-xs text-primary">GitHub ↗</a>
+          </td>
         `;
+        tr.querySelector('.step-btn').addEventListener('click', () => loadRunSteps(run));
         tbody.appendChild(tr);
       });
+
+      if (runs[0]) {
+        await loadRunSteps(runs[0]);
+      }
     } catch (e) {
-      toast(`Could not load Actions runs: ${e.message}`, 'error');
+      if (!silent) toast(`Could not load Actions runs: ${e.message}`, 'error');
     }
+  }
+
+  async function loadRunSteps(run) {
+    try {
+      const data = await ghApi(`/repos/${state.repo}/actions/runs/${run.id}/jobs`);
+      const lines = [`<div class="font-semibold text-primary mb-1">${escapeHtml(run.name)} #${run.run_number} (${escapeHtml(run.status)})</div>`];
+      (data.jobs || []).forEach((job) => {
+        (job.steps || []).forEach((st) => {
+          const icon = st.status === 'completed'
+            ? (st.conclusion === 'success' ? '<span class="text-success">✓</span>' : st.conclusion === 'skipped' ? '<span class="opacity-40">-</span>' : '<span class="text-error">✗</span>')
+            : st.status === 'in_progress'
+              ? '<span class="text-warning">⟳</span>'
+              : '<span class="opacity-40">•</span>';
+          lines.push(`<div>${icon} ${escapeHtml(st.name)}</div>`);
+        });
+      });
+      state.ciStepsHtml = lines.join('');
+      $('ci-steps-preview').innerHTML = state.ciStepsHtml;
+      if (state.logMode === 'ci') renderLiveLogs();
+    } catch (_) {}
   }
 
   async function triggerWorkflow(workflowFile) {
@@ -498,7 +925,7 @@
         body: JSON.stringify({ ref: 'main' }),
       });
       toast(`Triggered ${workflowFile}!`, 'success');
-      setTimeout(loadWorkflowRuns, 2500);
+      setTimeout(() => loadWorkflowRuns(false), 2500);
     } catch (e) {
       toast(`Trigger failed: ${e.message}`, 'error');
     }
@@ -543,8 +970,9 @@
               state.pack = parsed;
               state.packSha = res.content.sha;
               renderPackForm();
-              toast(`Rolled back as v${parsed.pack_version}! Publishing now.`, 'success');
-              setTimeout(() => { loadWorkflowRuns(); loadRollbackHistory(); }, 2500);
+              renderBrowseCards();
+              toast(`Rolled back as v${parsed.pack_version}!`, 'success');
+              setTimeout(() => { loadWorkflowRuns(false); loadRollbackHistory(); }, 2500);
             } catch (err) {
               toast(`Rollback failed: ${err.message}`, 'error');
             }
@@ -557,17 +985,10 @@
     }
   }
 
-  function escapeHtml(s) {
-    return String(s ?? '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  }
-
-  // Event Wiring
+  // ==================== EVENT WIRING ====================
   document.addEventListener('DOMContentLoaded', async () => {
     lucide.createIcons();
+    loadRelayConfig();
 
     $('auth-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -604,17 +1025,82 @@
     $('btn-trigger-build').addEventListener('click', () => triggerWorkflow('build.yml'));
     $('btn-trigger-publish').addEventListener('click', () => triggerWorkflow('publish-pack.yml'));
 
+    // Browse controls
+    $('modrinth-search-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      state.browse.query = $('modrinth-query').value.trim();
+      state.browse.page = 0;
+      browseModrinth();
+    });
+    $('modrinth-sort').addEventListener('change', () => {
+      state.browse.sort = $('modrinth-sort').value;
+      state.browse.page = 0;
+      browseModrinth();
+    });
+    $('category-chips').querySelectorAll('button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        $('category-chips').querySelectorAll('button').forEach((b) => {
+          b.className = 'btn btn-xs btn-ghost border border-base-300';
+        });
+        btn.className = 'btn btn-xs btn-primary';
+        state.browse.category = btn.dataset.cat || '';
+        state.browse.page = 0;
+        browseModrinth();
+      });
+    });
+    $('btn-page-prev').addEventListener('click', () => {
+      if (state.browse.page > 0) { state.browse.page--; browseModrinth(); }
+    });
+    $('btn-page-next').addEventListener('click', () => {
+      state.browse.page++;
+      browseModrinth();
+    });
+
+    // Live Relay & Toast controls
+    $('btn-connect-relay').addEventListener('click', () => {
+      state.relay.url = $('relay-url-input').value.trim().replace(/\/+$/, '');
+      state.relay.adminKey = $('relay-key-input').value.trim();
+      saveRelayConfig();
+      pollRelayState(false);
+    });
+    $('btn-poll-live-now').addEventListener('click', () => pollRelayState(false));
+    $('btn-push-relay-url').addEventListener('click', saveRelayUrlToOverrides);
+    $('btn-send-live-toast').addEventListener('click', sendLiveToast);
+    $('btn-send-gh-toast').addEventListener('click', sendGitHubBroadcastToast);
+    $('btn-clear-relay').addEventListener('click', async () => {
+      try {
+        await relayFetch('/api/admin/clear', { method: 'POST', body: '{}' });
+        await pollRelayState(true);
+        toast('Cleared relay logs & messages.', 'info');
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+    });
+
+    $('log-mode-client').addEventListener('click', () => {
+      state.logMode = 'client';
+      $('log-mode-client').className = 'btn btn-xs join-item btn-primary';
+      $('log-mode-ci').className = 'btn btn-xs join-item btn-outline';
+      renderLiveLogs();
+    });
+    $('log-mode-ci').addEventListener('click', () => {
+      state.logMode = 'ci';
+      $('log-mode-ci').className = 'btn btn-xs join-item btn-primary';
+      $('log-mode-client').className = 'btn btn-xs join-item btn-outline';
+      renderLiveLogs();
+    });
+
+    // Pack setting changes
     ['pack-mode', 'pack-loader', 'pack-mc', 'pack-required', 'pack-seamless', 'pack-resolve-deps', 'pack-skip-test', 'pack-allowed-local']
       .forEach((id) => $(id).addEventListener('change', () => {
         syncPackInputsToState();
         markDirty();
         $('search-filter-label').textContent = `${state.pack.loader} · ${state.pack.mc_version}`;
+        if (id === 'pack-loader' || id === 'pack-mc') {
+          state.browse.page = 0;
+          browseModrinth();
+        }
       }));
-
-    $('modrinth-search-form').addEventListener('submit', (e) => {
-      e.preventDefault();
-      searchModrinth($('modrinth-query').value.trim());
-    });
 
     $('url-add-form').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -625,7 +1111,7 @@
       $('direct-url-input').value = '';
       markDirty();
       renderPackForm();
-      toast('Added direct URL (click Save & Publish to deploy).', 'success');
+      toast('Added direct URL.', 'success');
     });
 
     const dz = $('jar-dropzone');
@@ -647,7 +1133,7 @@
         document.querySelectorAll('[data-tab]').forEach((b) => b.classList.remove('tab-active'));
         btn.classList.add('tab-active');
         const target = btn.dataset.tab;
-        ['pack', 'overrides', 'actions'].forEach((t) => {
+        ['pack', 'live', 'overrides', 'actions'].forEach((t) => {
           $(`tab-${t}`).classList.toggle('hidden', t !== target);
         });
       });

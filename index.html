@@ -3,15 +3,27 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ALib Pack Console</title>
+  <title>ALib Console</title>
   <link href="https://cdn.jsdelivr.net/npm/daisyui@4.12.23/dist/full.min.css" rel="stylesheet" type="text/css" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js"></script>
 </head>
 <body class="min-h-screen bg-base-200 text-base-content">
 
-  <!-- Toast Container -->
   <div id="toast-container" class="toast toast-top toast-end z-50"></div>
+
+  <!-- Mod Details Modal -->
+  <dialog id="mod-detail-modal" class="modal">
+    <div class="modal-box max-w-2xl bg-base-100 border border-base-300">
+      <form method="dialog">
+        <button class="btn btn-sm btn-circle btn-ghost absolute right-3 top-3">✕</button>
+      </form>
+      <div id="mod-detail-body" class="flex flex-col gap-3">
+        <div class="flex justify-center py-8"><span class="loading loading-spinner loading-md"></span></div>
+      </div>
+    </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
+  </dialog>
 
   <!-- Locked Auth Gate -->
   <main id="auth-view" class="min-h-screen flex items-center justify-center p-4">
@@ -53,7 +65,7 @@
     </div>
   </main>
 
-  <!-- Main Authenticated Workspace (PC Split-Pane + Mobile Tabs) -->
+  <!-- Authenticated Workspace -->
   <div id="app-view" class="hidden min-h-screen flex flex-col">
     <header class="navbar bg-base-100 border-b border-base-300 sticky top-0 z-30 px-3 lg:px-6 gap-2">
       <div class="flex-1 flex items-center gap-2 min-w-0">
@@ -61,6 +73,10 @@
         <span class="font-bold text-base truncate">ALib Console</span>
         <span id="header-pack-badge" class="badge badge-sm badge-neutral hidden sm:inline-flex">v0</span>
         <span id="header-mode-badge" class="badge badge-sm badge-outline hidden sm:inline-flex">strict</span>
+        <span id="header-online-badge" class="badge badge-sm badge-success badge-outline hidden md:inline-flex gap-1">
+          <span class="w-1.5 h-1.5 rounded-full bg-success"></span>
+          <span id="header-online-count">0 online</span>
+        </span>
       </div>
       <div class="flex-none flex items-center gap-2">
         <button id="btn-refresh-all" class="btn btn-ghost btn-xs sm:btn-sm" title="Reload from GitHub">
@@ -76,165 +92,345 @@
 
     <!-- Navigation Tabs -->
     <div class="bg-base-100 border-b border-base-300 px-3 lg:px-6">
-      <div role="tablist" class="tabs tabs-bordered overflow-x-auto">
-        <button role="tab" class="tab tab-active gap-1.5" data-tab="pack">
-          <i data-lucide="package" class="w-4 h-4"></i> Pack &amp; Mods
+      <div role="tablist" class="tabs tabs-bordered overflow-x-auto flex-nowrap">
+        <button role="tab" class="tab tab-active gap-1.5 whitespace-nowrap" data-tab="pack">
+          <i data-lucide="compass" class="w-4 h-4"></i> Discover &amp; Pack
         </button>
-        <button role="tab" class="tab gap-1.5" data-tab="overrides">
+        <button role="tab" class="tab gap-1.5 whitespace-nowrap" data-tab="live">
+          <i data-lucide="radio" class="w-4 h-4"></i> Live, Users &amp; Notify
+        </button>
+        <button role="tab" class="tab gap-1.5 whitespace-nowrap" data-tab="overrides">
           <i data-lucide="sliders-horizontal" class="w-4 h-4"></i> Client Overrides
         </button>
-        <button role="tab" class="tab gap-1.5" data-tab="actions">
+        <button role="tab" class="tab gap-1.5 whitespace-nowrap" data-tab="actions">
           <i data-lucide="activity" class="w-4 h-4"></i> CI &amp; Rollback
         </button>
       </div>
     </div>
 
-    <div class="flex-1 max-w-7xl w-full mx-auto p-3 lg:p-6">
+    <div class="flex-1 max-w-[1440px] w-full mx-auto p-3 lg:p-6">
 
-      <!-- TAB 1: PACK & MODS -->
-      <section id="tab-pack" class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <!-- TAB 1: DISCOVER MODS + PACK MANAGER -->
+      <section id="tab-pack" class="grid grid-cols-1 xl:grid-cols-12 gap-4">
 
-        <!-- Left Column (PC: 5 cols): Search Modrinth + URL + Upload Custom JAR -->
-        <div class="lg:col-span-5 flex flex-col gap-4">
-          <!-- Modrinth Search Card -->
+        <!-- Left / Main (8 cols on XL): Full Modrinth Mod Browser -->
+        <div class="xl:col-span-8 flex flex-col gap-4">
           <div class="card bg-base-100 shadow border border-base-300">
             <div class="card-body p-4 gap-3">
-              <div class="flex items-center justify-between">
+              <div class="flex flex-wrap items-center justify-between gap-2">
                 <h2 class="font-semibold text-sm flex items-center gap-2">
-                  <i data-lucide="search" class="w-4 h-4 text-primary"></i>
-                  Search Modrinth
+                  <i data-lucide="compass" class="w-4 h-4 text-primary"></i>
+                  Browse Modrinth Mods
                 </h2>
                 <span id="search-filter-label" class="badge badge-xs badge-ghost">fabric · 1.20.1</span>
               </div>
-              <form id="modrinth-search-form" class="join w-full">
-                <input id="modrinth-query" type="text" class="input input-bordered input-sm join-item flex-1" placeholder="Search mods (e.g. fabric-api, sodium)..." />
-                <button type="submit" class="btn btn-primary btn-sm join-item">Search</button>
+
+              <!-- Search + Sort Controls -->
+              <form id="modrinth-search-form" class="flex flex-col sm:flex-row gap-2">
+                <div class="join flex-1">
+                  <input id="modrinth-query" type="text" class="input input-bordered input-sm join-item flex-1" placeholder="Browse trending or search (e.g. sodium, create, nuke)..." />
+                  <button type="submit" class="btn btn-primary btn-sm join-item">
+                    <i data-lucide="search" class="w-4 h-4"></i>
+                    Search
+                  </button>
+                </div>
+                <select id="modrinth-sort" class="select select-bordered select-sm sm:w-40">
+                  <option value="downloads">Most Downloaded</option>
+                  <option value="relevance">Relevance</option>
+                  <option value="follows">Most Followed</option>
+                  <option value="updated">Recently Updated</option>
+                  <option value="newest">Newest</option>
+                </select>
               </form>
-              <div id="modrinth-results" class="flex flex-col gap-2 max-h-96 overflow-y-auto pr-1">
-                <p class="text-xs opacity-60 text-center py-4">Search Modrinth above to add mods with 0 MB local bandwidth.</p>
+
+              <!-- Category Filter Chips -->
+              <div id="category-chips" class="flex flex-wrap gap-1.5">
+                <button type="button" class="btn btn-xs btn-primary" data-cat="">All</button>
+                <button type="button" class="btn btn-xs btn-ghost border border-base-300" data-cat="optimization">Optimization</button>
+                <button type="button" class="btn btn-xs btn-ghost border border-base-300" data-cat="technology">Technology</button>
+                <button type="button" class="btn btn-xs btn-ghost border border-base-300" data-cat="adventure">Adventure</button>
+                <button type="button" class="btn btn-xs btn-ghost border border-base-300" data-cat="magic">Magic</button>
+                <button type="button" class="btn btn-xs btn-ghost border border-base-300" data-cat="equipment">Equipment</button>
+                <button type="button" class="btn btn-xs btn-ghost border border-base-300" data-cat="mobs">Mobs</button>
+                <button type="button" class="btn btn-xs btn-ghost border border-base-300" data-cat="worldgen">Worldgen</button>
+                <button type="button" class="btn btn-xs btn-ghost border border-base-300" data-cat="decoration">Decoration</button>
+                <button type="button" class="btn btn-xs btn-ghost border border-base-300" data-cat="utility">Utility</button>
+              </div>
+
+              <!-- Mod Cards Grid -->
+              <div id="modrinth-results" class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div class="col-span-full flex justify-center py-10">
+                  <span class="loading loading-spinner loading-md"></span>
+                </div>
+              </div>
+
+              <!-- Pagination -->
+              <div class="flex items-center justify-between pt-2 border-t border-base-300">
+                <button id="btn-page-prev" class="btn btn-xs btn-outline" disabled>← Previous</button>
+                <span id="page-indicator" class="text-xs opacity-70">Page 1</span>
+                <button id="btn-page-next" class="btn btn-xs btn-outline">Next →</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Sidebar (4 cols on XL): Sync Settings + Active Pack + URL/JAR Upload -->
+        <div class="xl:col-span-4 flex flex-col gap-4">
+          <div class="card bg-base-100 shadow border border-base-300">
+            <div class="card-body p-4 gap-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="font-semibold text-sm flex items-center gap-2">
+                  <i data-lucide="shield-check" class="w-4 h-4 text-success"></i>
+                  Pack Settings
+                </h2>
+                <button id="btn-save-pack" class="btn btn-primary btn-sm">
+                  <i data-lucide="rocket" class="w-4 h-4"></i>
+                  Save &amp; Publish
+                </button>
+              </div>
+
+              <div class="grid grid-cols-3 gap-2">
+                <label class="form-control">
+                  <div class="label py-0.5"><span class="label-text text-[11px]">Mode</span></div>
+                  <select id="pack-mode" class="select select-bordered select-xs">
+                    <option value="strict">strict</option>
+                    <option value="merge">merge</option>
+                    <option value="disabled">disabled</option>
+                  </select>
+                </label>
+                <label class="form-control">
+                  <div class="label py-0.5"><span class="label-text text-[11px]">Loader</span></div>
+                  <select id="pack-loader" class="select select-bordered select-xs">
+                    <option value="fabric">fabric</option>
+                    <option value="forge">forge</option>
+                    <option value="neoforge">neoforge</option>
+                  </select>
+                </label>
+                <label class="form-control">
+                  <div class="label py-0.5"><span class="label-text text-[11px]">MC Ver</span></div>
+                  <input id="pack-mc" type="text" class="input input-bordered input-xs" value="1.20.1" />
+                </label>
+              </div>
+
+              <div class="grid grid-cols-2 gap-2 pt-1">
+                <label class="label cursor-pointer justify-start gap-2 p-0">
+                  <input id="pack-required" type="checkbox" class="toggle toggle-xs toggle-primary" />
+                  <span class="label-text text-xs">Required</span>
+                </label>
+                <label class="label cursor-pointer justify-start gap-2 p-0">
+                  <input id="pack-seamless" type="checkbox" class="toggle toggle-xs toggle-primary" />
+                  <span class="label-text text-xs">Seamless reload</span>
+                </label>
+                <label class="label cursor-pointer justify-start gap-2 p-0">
+                  <input id="pack-resolve-deps" type="checkbox" class="toggle toggle-xs toggle-primary" />
+                  <span class="label-text text-xs">Auto deps</span>
+                </label>
+                <label class="label cursor-pointer justify-start gap-2 p-0">
+                  <input id="pack-skip-test" type="checkbox" class="toggle toggle-xs toggle-warning" />
+                  <span class="label-text text-xs">Skip boot test</span>
+                </label>
+              </div>
+
+              <label class="form-control">
+                <div class="label py-0.5"><span class="label-text text-[11px]">Allowed Local Mods (strict mode)</span></div>
+                <input id="pack-allowed-local" type="text" class="input input-bordered input-xs" placeholder="sodium, iris (or empty)" />
+              </label>
+            </div>
+          </div>
+
+          <!-- Active Mods List -->
+          <div class="card bg-base-100 shadow border border-base-300">
+            <div class="card-body p-4 gap-2">
+              <div class="flex items-center justify-between">
+                <h2 class="font-semibold text-sm">Active Pack (<span id="pack-mod-count">0</span>)</h2>
+                <span id="pack-dirty-badge" class="badge badge-warning badge-xs hidden">Unsaved</span>
+              </div>
+              <div class="overflow-x-auto max-h-72 overflow-y-auto">
+                <table class="table table-xs">
+                  <thead>
+                    <tr>
+                      <th>Mod</th>
+                      <th>Side</th>
+                      <th class="text-right">Del</th>
+                    </tr>
+                  </thead>
+                  <tbody id="pack-mods-tbody">
+                    <tr><td colspan="3" class="text-center text-xs opacity-60 py-4">No mods yet.</td></tr>
+                  </tbody>
+                </table>
               </div>
             </div>
           </div>
 
-          <!-- Direct URL & Custom JAR Upload Card -->
+          <!-- URL / Custom JAR Upload -->
           <div class="card bg-base-100 shadow border border-base-300">
             <div class="card-body p-4 gap-3">
               <h2 class="font-semibold text-sm flex items-center gap-2">
                 <i data-lucide="upload" class="w-4 h-4 text-secondary"></i>
-                Add URL or Upload Custom .jar
+                Direct URL / Custom .jar
               </h2>
               <form id="url-add-form" class="join w-full">
-                <input id="direct-url-input" type="url" class="input input-bordered input-sm join-item flex-1" placeholder="https://.../some-mod.jar" required />
-                <button type="submit" class="btn btn-secondary btn-sm join-item">Add URL</button>
+                <input id="direct-url-input" type="url" class="input input-bordered input-xs join-item flex-1" placeholder="https://.../mod.jar" required />
+                <button type="submit" class="btn btn-secondary btn-xs join-item">Add</button>
               </form>
-
-              <div class="divider my-0 text-xs opacity-50">OR UPLOAD LOCAL JAR</div>
-
-              <label id="jar-dropzone" class="border-2 border-dashed border-base-300 hover:border-primary rounded-lg p-4 text-center cursor-pointer transition-colors block">
+              <label id="jar-dropzone" class="border-2 border-dashed border-base-300 hover:border-primary rounded-lg p-3 text-center cursor-pointer transition-colors block">
                 <input id="custom-jar-file" type="file" accept=".jar" class="hidden" />
-                <i data-lucide="file-up" class="w-6 h-6 mx-auto mb-1 opacity-70"></i>
-                <p class="text-xs font-medium">Drop a .jar here or tap to browse</p>
-                <p class="text-[11px] opacity-60">Uploads straight to private pack/custom/ (up to 25 MB)</p>
+                <i data-lucide="file-up" class="w-5 h-5 mx-auto mb-1 opacity-70"></i>
+                <p class="text-xs font-medium">Drop .jar or tap to upload</p>
+                <p class="text-[10px] opacity-60">Uploads to private pack/custom/ (≤ 25 MB)</p>
               </label>
               <div id="upload-progress" class="text-xs opacity-75 hidden"></div>
             </div>
           </div>
         </div>
+      </section>
 
-        <!-- Right Column (PC: 7 cols): Active Pack Settings + Mod List -->
-        <div class="lg:col-span-7 flex flex-col gap-4">
-          <div class="card bg-base-100 shadow border border-base-300">
-            <div class="card-body p-4 gap-4">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <h2 class="font-semibold text-sm flex items-center gap-2">
-                  <i data-lucide="shield-check" class="w-4 h-4 text-success"></i>
-                  Sync Mode &amp; Target
-                </h2>
-                <button id="btn-save-pack" class="btn btn-primary btn-sm">
-                  <i data-lucide="rocket" class="w-4 h-4"></i>
-                  Save &amp; Publish Pack
-                </button>
-              </div>
+      <!-- TAB 2: LIVE RELAY, CONNECTED USERS, TWO-WAY MINECRAFT TOASTS & LIVE LOGS -->
+      <section id="tab-live" class="hidden flex flex-col gap-4">
 
-              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <label class="form-control">
-                  <div class="label py-1"><span class="label-text text-xs">Sync Mode</span></div>
-                  <select id="pack-mode" class="select select-bordered select-sm">
-                    <option value="strict">strict (Auto-Quarantine)</option>
-                    <option value="merge">merge (Keep Local Mods)</option>
-                    <option value="disabled">disabled (Kill-Switch)</option>
-                  </select>
-                </label>
-                <label class="form-control">
-                  <div class="label py-1"><span class="label-text text-xs">Loader</span></div>
-                  <select id="pack-loader" class="select select-bordered select-sm">
-                    <option value="fabric">fabric</option>
-                    <option value="forge">forge (Phase 3)</option>
-                    <option value="neoforge">neoforge (Phase 3)</option>
-                  </select>
-                </label>
-                <label class="form-control">
-                  <div class="label py-1"><span class="label-text text-xs">MC Version</span></div>
-                  <input id="pack-mc" type="text" class="input input-bordered input-sm" value="1.20.1" />
-                </label>
-              </div>
-
-              <div class="flex flex-wrap gap-4 pt-1">
-                <label class="label cursor-pointer gap-2 p-0">
-                  <input id="pack-required" type="checkbox" class="toggle toggle-xs toggle-primary" />
-                  <span class="label-text text-xs">Required pack</span>
-                </label>
-                <label class="label cursor-pointer gap-2 p-0">
-                  <input id="pack-seamless" type="checkbox" class="toggle toggle-xs toggle-primary" />
-                  <span class="label-text text-xs">Seamless auto-relaunch</span>
-                </label>
-                <label class="label cursor-pointer gap-2 p-0">
-                  <input id="pack-resolve-deps" type="checkbox" class="toggle toggle-xs toggle-primary" />
-                  <span class="label-text text-xs">Auto-resolve dependencies</span>
-                </label>
-                <label class="label cursor-pointer gap-2 p-0">
-                  <input id="pack-skip-test" type="checkbox" class="toggle toggle-xs toggle-warning" />
-                  <span class="label-text text-xs">Skip headless server boot test</span>
-                </label>
-              </div>
-
-              <label class="form-control">
-                <div class="label py-1">
-                  <span class="label-text text-xs">Allowed Local Mod IDs in Strict Mode (comma-separated)</span>
-                </div>
-                <input id="pack-allowed-local" type="text" class="input input-bordered input-sm" placeholder="e.g. sodium, iris (leave empty for pure ALib only)" />
+        <!-- Relay Connection Strip -->
+        <div class="card bg-base-100 shadow border border-base-300">
+          <div class="card-body p-4 gap-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2 class="font-semibold text-sm flex items-center gap-2">
+                <i data-lucide="radio" class="w-4 h-4 text-primary"></i>
+                Live Relay Connection
+                <span id="relay-status-badge" class="badge badge-xs badge-ghost">Not Connected</span>
+              </h2>
+              <button id="btn-push-relay-url" class="btn btn-xs btn-outline">
+                <i data-lucide="send" class="w-3.5 h-3.5"></i>
+                Save Relay URL to Client Overrides
+              </button>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
+              <label class="form-control md:col-span-6">
+                <div class="label py-0.5"><span class="label-text text-xs">Relay HTTPS URL (VPS + cloudflared tunnel)</span></div>
+                <input id="relay-url-input" type="url" class="input input-bordered input-sm" placeholder="https://example.trycloudflare.com" />
               </label>
+              <label class="form-control md:col-span-4">
+                <div class="label py-0.5"><span class="label-text text-xs">Admin Key (X-Admin-Key, stored locally)</span></div>
+                <input id="relay-key-input" type="password" class="input input-bordered input-sm" placeholder="Your ALIB_ADMIN_KEY..." />
+              </label>
+              <div class="md:col-span-2 flex gap-2">
+                <button id="btn-connect-relay" class="btn btn-primary btn-sm flex-1">Connect</button>
+              </div>
+            </div>
+            <p class="text-[11px] opacity-60">
+              Start on VPS: <code>ALIB_ADMIN_KEY="secret" python3 relay/alib_relay.py</code> + <code>cloudflared tunnel --url http://127.0.0.1:25595</code>.
+            </p>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+
+          <!-- Left (5 cols): Connected Users + Minecraft Toast Composer -->
+          <div class="lg:col-span-5 flex flex-col gap-4">
+            <!-- Connected Users -->
+            <div class="card bg-base-100 shadow border border-base-300">
+              <div class="card-body p-4 gap-3">
+                <div class="flex items-center justify-between">
+                  <h2 class="font-semibold text-sm flex items-center gap-2">
+                    <i data-lucide="users" class="w-4 h-4 text-success"></i>
+                    Connected Users (<span id="live-user-count">0</span>)
+                  </h2>
+                  <button id="btn-poll-live-now" class="btn btn-ghost btn-xs">Refresh</button>
+                </div>
+                <div id="live-users-list" class="flex flex-col gap-2 max-h-64 overflow-y-auto">
+                  <p class="text-xs opacity-60 py-4 text-center">Connect your Live Relay above to see online players.</p>
+                </div>
+              </div>
+            </div>
+
+            <!-- Send Minecraft Top-Right Toast -->
+            <div class="card bg-base-100 shadow border border-base-300">
+              <div class="card-body p-4 gap-3">
+                <h2 class="font-semibold text-sm flex items-center gap-2">
+                  <i data-lucide="message-square-plus" class="w-4 h-4 text-warning"></i>
+                  Send Minecraft Notification Toast
+                </h2>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <label class="form-control">
+                    <div class="label py-0.5"><span class="label-text text-xs">Target Player</span></div>
+                    <select id="toast-target" class="select select-bordered select-sm">
+                      <option value="all">Everyone Online</option>
+                    </select>
+                  </label>
+                  <label class="form-control">
+                    <div class="label py-0.5"><span class="label-text text-xs">Auto-Dismiss (sec)</span></div>
+                    <input id="toast-duration" type="number" min="4" max="60" value="14" class="input input-bordered input-sm" />
+                  </label>
+                </div>
+
+                <label class="form-control">
+                  <div class="label py-0.5"><span class="label-text text-xs">Toast Title (Gold Header)</span></div>
+                  <input id="toast-title" type="text" class="input input-bordered input-sm" value="Server Notice" maxlength="64" />
+                </label>
+
+                <label class="form-control">
+                  <div class="label py-0.5"><span class="label-text text-xs">Message</span></div>
+                  <textarea id="toast-body" class="textarea textarea-bordered textarea-sm h-20" maxlength="240" placeholder="Type a message that slides in at top-right of Minecraft..."></textarea>
+                </label>
+
+                <label class="label cursor-pointer justify-start gap-2 p-0">
+                  <input id="toast-allow-reply" type="checkbox" class="toggle toggle-xs toggle-primary" checked />
+                  <span class="label-text text-xs">Show inline reply box ([ \ ] or click to reply)</span>
+                </label>
+
+                <div class="flex flex-wrap gap-2 pt-1">
+                  <button id="btn-send-live-toast" class="btn btn-primary btn-sm flex-1">
+                    <i data-lucide="send" class="w-4 h-4"></i>
+                    Send Instant Toast
+                  </button>
+                  <button id="btn-send-gh-toast" class="btn btn-outline btn-sm" title="Fallback: saves one-way broadcast_toast in overrides.json">
+                    GitHub Broadcast
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
-          <!-- Active Mods Table -->
-          <div class="card bg-base-100 shadow border border-base-300">
-            <div class="card-body p-4 gap-3">
-              <div class="flex items-center justify-between">
-                <h2 class="font-semibold text-sm">Active Mods (<span id="pack-mod-count">0</span>)</h2>
-                <span id="pack-dirty-badge" class="badge badge-warning badge-xs hidden">Unsaved changes</span>
+          <!-- Right (7 cols): Two-Way Replies Inbox + Live Logs Console -->
+          <div class="lg:col-span-7 flex flex-col gap-4">
+            <!-- Sent Messages & Player Replies -->
+            <div class="card bg-base-100 shadow border border-base-300">
+              <div class="card-body p-4 gap-3">
+                <div class="flex items-center justify-between">
+                  <h2 class="font-semibold text-sm flex items-center gap-2">
+                    <i data-lucide="messages-square" class="w-4 h-4 text-info"></i>
+                    Sent Notifications &amp; Player Replies
+                  </h2>
+                  <button id="btn-clear-relay" class="btn btn-ghost btn-xs text-error">Clear</button>
+                </div>
+                <div id="live-messages-list" class="flex flex-col gap-2 max-h-64 overflow-y-auto">
+                  <p class="text-xs opacity-60 py-4 text-center">Notifications and friend replies will appear here live.</p>
+                </div>
               </div>
-              <div class="overflow-x-auto">
-                <table class="table table-sm">
-                  <thead>
-                    <tr>
-                      <th>Source / Mod</th>
-                      <th>Side</th>
-                      <th>Opt</th>
-                      <th class="text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody id="pack-mods-tbody">
-                    <tr><td colspan="4" class="text-center text-xs opacity-60 py-6">No mods in pack yet.</td></tr>
-                  </tbody>
-                </table>
+            </div>
+
+            <!-- Live Logs Terminal (Client Telemetry + CI Job Steps) -->
+            <div class="card bg-base-100 shadow border border-base-300">
+              <div class="card-body p-4 gap-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <h2 class="font-semibold text-sm flex items-center gap-2">
+                    <i data-lucide="terminal" class="w-4 h-4 text-accent"></i>
+                    Live Logs
+                  </h2>
+                  <div class="join">
+                    <button id="log-mode-client" class="btn btn-xs join-item btn-primary">Client Relay Logs</button>
+                    <button id="log-mode-ci" class="btn btn-xs join-item btn-outline">GitHub CI Steps</button>
+                  </div>
+                </div>
+                <div id="live-logs-box" class="bg-base-300 rounded-lg p-3 font-mono text-[11px] h-72 overflow-y-auto flex flex-col gap-1">
+                  <div class="opacity-60">Waiting for live events...</div>
+                </div>
               </div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- TAB 2: CLIENT OVERRIDES -->
+      <!-- TAB 3: CLIENT OVERRIDES -->
       <section id="tab-overrides" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div class="lg:col-span-6 card bg-base-100 shadow border border-base-300">
           <div class="card-body p-4 gap-3">
@@ -291,7 +487,6 @@
         </div>
 
         <div class="lg:col-span-6 flex flex-col gap-4">
-          <!-- Auto Servers Card -->
           <div class="card bg-base-100 shadow border border-base-300">
             <div class="card-body p-4 gap-3">
               <div class="flex items-center justify-between">
@@ -305,7 +500,6 @@
             </div>
           </div>
 
-          <!-- Language / Text Overrides Card -->
           <div class="card bg-base-100 shadow border border-base-300">
             <div class="card-body p-4 gap-3">
               <div class="flex items-center justify-between">
@@ -322,40 +516,53 @@
         </div>
       </section>
 
-      <!-- TAB 3: CI STATUS, DOWNLOADS & ROLLBACK -->
+      <!-- TAB 4: CI STATUS, DOWNLOADS & ROLLBACK -->
       <section id="tab-actions" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div class="lg:col-span-7 card bg-base-100 shadow border border-base-300">
-          <div class="card-body p-4 gap-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <h2 class="font-semibold text-sm flex items-center gap-2">
-                <i data-lucide="activity" class="w-4 h-4 text-primary"></i>
-                GitHub Actions Pipeline Runs
-              </h2>
-              <div class="flex gap-2">
-                <button id="btn-trigger-build" class="btn btn-outline btn-xs">Trigger Jar Build</button>
-                <button id="btn-trigger-publish" class="btn btn-primary btn-xs">Run Publish Gate</button>
+        <div class="lg:col-span-7 flex flex-col gap-4">
+          <div class="card bg-base-100 shadow border border-base-300">
+            <div class="card-body p-4 gap-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="font-semibold text-sm flex items-center gap-2">
+                  <i data-lucide="activity" class="w-4 h-4 text-primary"></i>
+                  GitHub Actions Pipeline Runs
+                </h2>
+                <div class="flex gap-2">
+                  <button id="btn-trigger-build" class="btn btn-outline btn-xs">Trigger Jar Build</button>
+                  <button id="btn-trigger-publish" class="btn btn-primary btn-xs">Run Publish Gate</button>
+                </div>
+              </div>
+              <div class="overflow-x-auto">
+                <table class="table table-sm">
+                  <thead>
+                    <tr>
+                      <th>Workflow</th>
+                      <th>Status</th>
+                      <th>Time</th>
+                      <th class="text-right">Logs</th>
+                    </tr>
+                  </thead>
+                  <tbody id="actions-runs-tbody">
+                    <tr><td colspan="4" class="text-center text-xs opacity-60 py-6">Loading runs...</td></tr>
+                  </tbody>
+                </table>
               </div>
             </div>
-            <div class="overflow-x-auto">
-              <table class="table table-sm">
-                <thead>
-                  <tr>
-                    <th>Workflow</th>
-                    <th>Status</th>
-                    <th>Time</th>
-                    <th class="text-right">Logs</th>
-                  </tr>
-                </thead>
-                <tbody id="actions-runs-tbody">
-                  <tr><td colspan="4" class="text-center text-xs opacity-60 py-6">Loading runs...</td></tr>
-                </tbody>
-              </table>
+          </div>
+
+          <div class="card bg-base-100 shadow border border-base-300">
+            <div class="card-body p-4 gap-2">
+              <h2 class="font-semibold text-sm flex items-center gap-2">
+                <i data-lucide="list-checks" class="w-4 h-4 text-info"></i>
+                Latest Run Live Steps
+              </h2>
+              <div id="ci-steps-preview" class="font-mono text-xs flex flex-col gap-1 max-h-60 overflow-y-auto">
+                <p class="opacity-60">Select a run above or wait for load...</p>
+              </div>
             </div>
           </div>
         </div>
 
         <div class="lg:col-span-5 flex flex-col gap-4">
-          <!-- Quick Downloads -->
           <div class="card bg-base-100 shadow border border-base-300">
             <div class="card-body p-4 gap-3">
               <h2 class="font-semibold text-sm flex items-center gap-2">
@@ -367,7 +574,7 @@
                   <i data-lucide="file-archive" class="w-4 h-4"></i> Latest ALib Client Jar (Private Release)
                 </a>
                 <a id="link-actions-page" target="_blank" rel="noopener" class="btn btn-sm btn-outline justify-start">
-                  <i data-lucide="server-cog" class="w-4 h-4"></i> Private server-mods.zip (Private Release)
+                  <i data-lucide="server-cog" class="w-4 h-4"></i> server-mods.zip &amp; client-manual-fallback.zip
                 </a>
                 <a id="link-dist-release" target="_blank" rel="noopener" class="btn btn-sm btn-outline justify-start">
                   <i data-lucide="globe" class="w-4 h-4"></i> Public alib-dist Release Assets
@@ -376,7 +583,6 @@
             </div>
           </div>
 
-          <!-- Rollback History -->
           <div class="card bg-base-100 shadow border border-base-300">
             <div class="card-body p-4 gap-3">
               <h2 class="font-semibold text-sm flex items-center gap-2">
