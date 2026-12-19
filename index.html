@@ -118,10 +118,16 @@
           <div class="card bg-base-100 shadow border border-base-300">
             <div class="card-body p-4 gap-3">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <h2 class="font-semibold text-sm flex items-center gap-2">
-                  <i data-lucide="compass" class="w-4 h-4 text-primary"></i>
-                  Browse Modrinth Mods
-                </h2>
+                <div class="flex items-center gap-2">
+                  <h2 class="font-semibold text-sm flex items-center gap-2">
+                    <i data-lucide="compass" class="w-4 h-4 text-primary"></i>
+                    Browse Modrinth
+                  </h2>
+                  <div class="join">
+                    <button id="browse-type-mod" type="button" class="btn btn-xs join-item btn-primary">Mods</button>
+                    <button id="browse-type-rp" type="button" class="btn btn-xs join-item btn-outline">Resource Packs</button>
+                  </div>
+                </div>
                 <span id="search-filter-label" class="badge badge-xs badge-ghost">fabric · 1.20.1</span>
               </div>
 
@@ -262,22 +268,49 @@
             </div>
           </div>
 
-          <!-- URL / Custom JAR Upload -->
+          <!-- Active Resource Packs -->
+          <div class="card bg-base-100 shadow border border-base-300">
+            <div class="card-body p-4 gap-2">
+              <div class="flex items-center justify-between">
+                <h2 class="font-semibold text-sm flex items-center gap-1.5">
+                  <i data-lucide="palette" class="w-4 h-4 text-accent"></i>
+                  Resource Packs (<span id="pack-rp-count">0</span>)
+                </h2>
+                <span class="text-[10px] opacity-60">Applies live (0 restart)</span>
+              </div>
+              <div class="overflow-x-auto max-h-52 overflow-y-auto">
+                <table class="table table-xs">
+                  <thead>
+                    <tr>
+                      <th>Pack</th>
+                      <th>Force</th>
+                      <th class="text-right">Del</th>
+                    </tr>
+                  </thead>
+                  <tbody id="pack-rps-tbody">
+                    <tr><td colspan="3" class="text-center text-xs opacity-60 py-3">No resource packs added.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- URL / Custom JAR or ZIP Upload -->
           <div class="card bg-base-100 shadow border border-base-300">
             <div class="card-body p-4 gap-3">
               <h2 class="font-semibold text-sm flex items-center gap-2">
                 <i data-lucide="upload" class="w-4 h-4 text-secondary"></i>
-                Direct URL / Custom .jar
+                Direct URL / Custom .jar or .zip
               </h2>
               <form id="url-add-form" class="join w-full">
-                <input id="direct-url-input" type="url" class="input input-bordered input-xs join-item flex-1" placeholder="https://.../mod.jar" required />
+                <input id="direct-url-input" type="url" class="input input-bordered input-xs join-item flex-1" placeholder="https://.../mod.jar or pack.zip" required />
                 <button type="submit" class="btn btn-secondary btn-xs join-item">Add</button>
               </form>
               <label id="jar-dropzone" class="border-2 border-dashed border-base-300 hover:border-primary rounded-lg p-3 text-center cursor-pointer transition-colors block">
-                <input id="custom-jar-file" type="file" accept=".jar" class="hidden" />
+                <input id="custom-jar-file" type="file" accept=".jar,.zip" class="hidden" />
                 <i data-lucide="file-up" class="w-5 h-5 mx-auto mb-1 opacity-70"></i>
-                <p class="text-xs font-medium">Drop .jar or tap to upload</p>
-                <p class="text-[10px] opacity-60">Uploads to private pack/custom/ (≤ 25 MB)</p>
+                <p class="text-xs font-medium">Drop .jar (mod) or .zip (resource pack)</p>
+                <p class="text-[10px] opacity-60">Uploads to private repo (≤ 25 MB)</p>
               </label>
               <div id="upload-progress" class="text-xs opacity-75 hidden"></div>
             </div>
@@ -325,7 +358,7 @@
                     Connected Users (<span id="live-user-count">0</span>)
                   </h2>
                 </div>
-                <div id="live-users-list" class="flex flex-col gap-2 max-h-64 overflow-y-auto">
+                <div id="live-users-list" class="flex flex-col gap-2 max-h-[420px] overflow-y-auto">
                   <p class="text-xs opacity-60 py-4 text-center">Waiting for connected Minecraft players...</p>
                 </div>
               </div>
@@ -590,6 +623,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=6"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>

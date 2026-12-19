@@ -2,6 +2,7 @@
   'use strict';
 
   const STORAGE_KEY = 'alib_console_auth_v1';
+  const MSG_HISTORY_KEY = 'alib_msg_history_v1';
   const MODRINTH_API = 'https://api.modrinth.com/v2';
   const PAGE_SIZE = 12;
 
@@ -14,7 +15,10 @@
     overrides: null,
     overridesSha: null,
     dirtyPack: false,
+    lastSavedModsSig: '',
+    openInspectClients: new Set(),
     browse: {
+      projectType: 'mod', // 'mod' | 'resourcepack'
       query: '',
       category: '',
       sort: 'downloads',
@@ -184,6 +188,7 @@
       ]);
       state.pack = JSON.parse(packFile.text);
       state.packSha = packFile.sha;
+      state.lastSavedModsSig = JSON.stringify({ mods: state.pack.mods || [], mode: state.pack.mode || 'merge' });
       state.overrides = JSON.parse(ovFile.text);
       state.overridesSha = ovFile.sha;
       state.dirtyPack = false;
@@ -196,6 +201,7 @@
 
       renderPackForm();
       renderOverridesForm();
+      renderLiveMessages();
       await Promise.all([
         browseModrinth(),
         loadWorkflowRuns(false),
@@ -208,10 +214,29 @@
   }
 
   function isModInPack(slug) {
+    if (state.browse.projectType === 'resourcepack') {
+      return (state.pack?.resource_packs || []).some((r) => (typeof r === 'string' ? r : r.modrinth) === slug);
+    }
     return (state.pack?.mods || []).some((m) => (typeof m === 'string' ? m : m.modrinth) === slug);
   }
 
   function toggleModInPack(slug, title) {
+    if (state.browse.projectType === 'resourcepack') {
+      state.pack.resource_packs = state.pack.resource_packs || [];
+      const idx = state.pack.resource_packs.findIndex((r) => (typeof r === 'string' ? r : r.modrinth) === slug);
+      if (idx >= 0) {
+        state.pack.resource_packs.splice(idx, 1);
+        toast(`Removed resource pack ${title} from draft.`, 'info');
+      } else {
+        state.pack.resource_packs.push({ modrinth: slug, force_enable: true });
+        toast(`Added resource pack ${title} (Force Enable ON) — click Save & Publish!`, 'success');
+      }
+      markDirty();
+      renderPackForm();
+      renderBrowseCards();
+      return;
+    }
+
     state.pack.mods = state.pack.mods || [];
     const idx = state.pack.mods.findIndex((m) => (typeof m === 'string' ? m : m.modrinth) === slug);
     if (idx >= 0) {
@@ -230,10 +255,18 @@
   async function browseModrinth() {
     const loader = $('pack-loader').value || 'fabric';
     const mc = $('pack-mc').value.trim() || '1.20.1';
-    const facetsArr = [[`categories:${loader}`], [`versions:${mc}`], ['project_type:mod']];
-    if (state.browse.category) {
+    const pType = state.browse.projectType || 'mod';
+    const facetsArr = pType === 'resourcepack'
+      ? [[`versions:${mc}`], ['project_type:resourcepack']]
+      : [[`categories:${loader}`], [`versions:${mc}`], ['project_type:mod']];
+    if (state.browse.category && pType === 'mod') {
       facetsArr.push([`categories:${state.browse.category}`]);
     }
+    $('search-filter-label').textContent = pType === 'resourcepack'
+      ? `resourcepack · ${mc}`
+      : `${loader} · ${mc}`;
+    $('category-chips').classList.toggle('hidden', pType === 'resourcepack');
+
     const offset = state.browse.page * PAGE_SIZE;
     const url = `${MODRINTH_API}/search?query=${encodeURIComponent(state.browse.query)}`
       + `&facets=${encodeURIComponent(JSON.stringify(facetsArr))}`
@@ -437,6 +470,56 @@
       tr.append(tdName, tdSide, tdAct);
       tbody.appendChild(tr);
     });
+
+    // Render Active Resource Packs table
+    const rps = Array.isArray(p.resource_packs) ? p.resource_packs : [];
+    $('pack-rp-count').textContent = String(rps.length);
+    const rpTbody = $('pack-rps-tbody');
+    rpTbody.innerHTML = '';
+    if (rps.length === 0) {
+      rpTbody.innerHTML = '<tr><td colspan="3" class="text-center text-xs opacity-60 py-3">No resource packs added.</td></tr>';
+    } else {
+      rps.forEach((rawRp, idx) => {
+        const rp = typeof rawRp === 'string' ? { modrinth: rawRp, force_enable: false } : rawRp;
+        const tr = document.createElement('tr');
+        let badge = 'mr';
+        let label = rp.modrinth || '';
+        if (rp.url) { badge = 'url'; label = rp.url; }
+        else if (rp.custom) { badge = 'zip'; label = rp.custom; }
+
+        const tdName = document.createElement('td');
+        tdName.className = 'max-w-[140px] truncate';
+        tdName.innerHTML = `<span class="badge badge-xs badge-ghost mr-1">${badge}</span><span class="font-mono text-[11px]" title="${escapeHtml(label)}">${escapeHtml(label)}</span>`;
+
+        const tdForce = document.createElement('td');
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.className = 'toggle toggle-xs toggle-accent';
+        chk.checked = Boolean(rp.force_enable);
+        chk.title = 'Force-enable this pack live on all clients';
+        chk.addEventListener('change', () => {
+          state.pack.resource_packs[idx] = { ...rp, force_enable: chk.checked };
+          markDirty();
+        });
+        tdForce.appendChild(chk);
+
+        const tdAct = document.createElement('td');
+        tdAct.className = 'text-right';
+        const del = document.createElement('button');
+        del.className = 'btn btn-ghost btn-xs text-error px-1';
+        del.textContent = '✕';
+        del.addEventListener('click', () => {
+          state.pack.resource_packs.splice(idx, 1);
+          markDirty();
+          renderPackForm();
+          renderBrowseCards();
+        });
+        tdAct.appendChild(del);
+
+        tr.append(tdName, tdForce, tdAct);
+        rpTbody.appendChild(tr);
+      });
+    }
   }
 
   function markDirty() {
@@ -458,6 +541,8 @@
 
   async function savePack() {
     syncPackInputsToState();
+    const newModsSig = JSON.stringify({ mods: state.pack.mods || [], mode: state.pack.mode || 'merge' });
+    const needsFullRelaunch = newModsSig !== state.lastSavedModsSig;
     state.pack.pack_version = Number(state.pack.pack_version || 0) + 1;
     const btn = $('btn-save-pack');
     btn.disabled = true;
@@ -465,14 +550,20 @@
       const res = await putRepoFile(
         'pack/pack.json',
         b64EncodeUtf8(JSON.stringify(state.pack, null, 2) + '\n'),
-        `pack: update v${state.pack.pack_version} (${(state.pack.mods || []).length} mods)`,
+        `pack: update v${state.pack.pack_version} (${(state.pack.mods || []).length} mods, ${(state.pack.resource_packs || []).length} rps)`,
         state.packSha
       );
       state.packSha = res.content.sha;
+      state.lastSavedModsSig = newModsSig;
       state.dirtyPack = false;
       renderPackForm();
-      toast(`Committed pack v${state.pack.pack_version}! Watching CI & auto-reloading clients when ready...`, 'success');
-      watchPublishAndAutoReload(state.pack.pack_version);
+      toast(
+        needsFullRelaunch
+          ? `Committed pack v${state.pack.pack_version}! Watching CI & seamlessly reloading clients when ready...`
+          : `Committed pack v${state.pack.pack_version} (resource packs only)! Watching CI & applying LIVE with zero restart...`,
+        'success'
+      );
+      watchPublishAndAutoReload(state.pack.pack_version, needsFullRelaunch);
       setTimeout(() => loadWorkflowRuns(false), 2500);
     } catch (e) {
       toast(`Save failed: ${e.message}`, 'error');
@@ -482,8 +573,10 @@
   }
 
   async function uploadCustomJar(file) {
-    if (!file || !file.name.endsWith('.jar')) {
-      toast('Please choose a .jar file.', 'error');
+    const isJar = file && file.name.toLowerCase().endsWith('.jar');
+    const isZip = file && file.name.toLowerCase().endsWith('.zip');
+    if (!isJar && !isZip) {
+      toast('Please choose a .jar (mod) or .zip (resource pack) file.', 'error');
       return;
     }
     if (file.size > 25 * 1024 * 1024) {
@@ -499,20 +592,30 @@
       for (let i = 0; i < bytes.length; i += 0x8000) {
         bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
       }
-      const targetPath = `pack/custom/${file.name}`;
+      const targetPath = isZip ? `pack/resourcepacks/${file.name}` : `pack/custom/${file.name}`;
       let existingSha = null;
       try {
         existingSha = (await ghApi(`/repos/${state.repo}/contents/${targetPath}`)).sha;
       } catch (_) {}
 
-      await putRepoFile(targetPath, btoa(bin), `pack: upload custom jar ${file.name}`, existingSha);
-      state.pack.mods = state.pack.mods || [];
-      if (!state.pack.mods.some((m) => m.custom === file.name)) {
-        state.pack.mods.push({ custom: file.name, side: 'both', optional: false });
-        markDirty();
-        renderPackForm();
+      await putRepoFile(targetPath, btoa(bin), `pack: upload ${file.name}`, existingSha);
+      if (isZip) {
+        state.pack.resource_packs = state.pack.resource_packs || [];
+        if (!state.pack.resource_packs.some((r) => r.custom === file.name)) {
+          state.pack.resource_packs.push({ custom: file.name, force_enable: true });
+          markDirty();
+          renderPackForm();
+        }
+        toast(`Uploaded resource pack ${file.name}! Click Save & Publish to apply live.`, 'success');
+      } else {
+        state.pack.mods = state.pack.mods || [];
+        if (!state.pack.mods.some((m) => m.custom === file.name)) {
+          state.pack.mods.push({ custom: file.name, side: 'both', optional: false });
+          markDirty();
+          renderPackForm();
+        }
+        toast(`Uploaded ${file.name}! Click Save & Publish to deploy.`, 'success');
       }
-      toast(`Uploaded ${file.name}! Click Save & Publish to deploy.`, 'success');
     } catch (e) {
       toast(`Upload failed: ${e.message}`, 'error');
     } finally {
@@ -594,35 +697,109 @@
     }
 
     users.forEach((u) => {
-      const row = document.createElement('div');
-      row.className = 'flex items-center gap-2.5 p-2 rounded-lg bg-base-200 border border-base-300';
+      const loadedMods = Array.isArray(u.loaded_mods) ? u.loaded_mods : [];
+      const modsFolder = Array.isArray(u.mods_folder) ? u.mods_folder : [];
+      const syncedCache = Array.isArray(u.synced_cache) ? u.synced_cache : [];
+      const resPacks = Array.isArray(u.resource_packs) ? u.resource_packs : [];
+      const rpFolder = Array.isArray(u.resourcepacks_folder) ? u.resourcepacks_folder : [];
       const ago = Math.max(0, Math.round((Date.now() - u.last_seen_ms) / 1000));
-      row.innerHTML = `
-        <img src="https://mc-heads.net/avatar/${encodeURIComponent(u.username)}/32" alt="" class="w-8 h-8 rounded bg-base-300 shrink-0" loading="lazy" />
-        <div class="flex-1 min-w-0">
-          <div class="flex items-center gap-1.5">
-            <span class="w-2 h-2 rounded-full ${u.online ? 'bg-success' : 'bg-base-content/30'}"></span>
-            <span class="text-xs font-semibold truncate">${escapeHtml(u.username)}</span>
-            <span class="badge badge-xs badge-ghost">v${u.pack_version}</span>
+      const isOpen = state.openInspectClients.has(u.client_id);
+
+      const card = document.createElement('div');
+      card.className = 'p-2.5 rounded-lg bg-base-200 border border-base-300 flex flex-col gap-2';
+      card.innerHTML = `
+        <div class="flex items-center gap-2.5">
+          <img src="https://mc-heads.net/avatar/${encodeURIComponent(u.username)}/32" alt="" class="w-8 h-8 rounded bg-base-300 shrink-0" loading="lazy" />
+          <div class="flex-1 min-w-0">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="w-2 h-2 rounded-full ${u.online ? 'bg-success' : 'bg-base-content/30'}"></span>
+              <span class="text-xs font-semibold truncate">${escapeHtml(u.username)}</span>
+              <span class="badge badge-xs badge-ghost">v${u.pack_version} · ${escapeHtml(u.sync_mode || '?')}</span>
+              <span class="badge badge-xs badge-success badge-outline">${loadedMods.length} mods</span>
+            </div>
+            <div class="text-[11px] opacity-65 truncate">
+              ${escapeHtml(u.server || u.screen || 'In-Game')} · ${u.fps || 0} FPS · ${u.mem_used_mb || 0}/${u.mem_max_mb || 0} MB · ${escapeHtml(u.os || '')} · ${ago}s ago
+            </div>
           </div>
-          <div class="text-[11px] opacity-65 truncate">${escapeHtml(u.server || u.screen || 'in_game')} · ${ago}s ago</div>
+          <div class="flex gap-1 shrink-0">
+            <button class="btn btn-xs btn-ghost msg-btn" title="Send toast message">Msg</button>
+            <button class="btn btn-xs btn-ghost reload-btn" title="Trigger seamless reload on this player">↻</button>
+          </div>
         </div>
-        <div class="flex gap-1 shrink-0">
-          <button class="btn btn-xs btn-ghost msg-btn" title="Send toast message">Msg</button>
-          <button class="btn btn-xs btn-ghost reload-btn" title="Trigger seamless reload on this player">↻</button>
-        </div>
+        <details class="inspect-details text-[11px] bg-base-100/70 rounded border border-base-300 px-2.5 py-1.5" ${isOpen ? 'open' : ''}>
+          <summary class="cursor-pointer select-none font-medium opacity-80">
+            Inspect Client (Loaded: ${loadedMods.length} · mods/: ${modsFolder.length} · Cache: ${syncedCache.length} · Packs: ${resPacks.length})
+          </summary>
+          <div class="mt-2 flex flex-col gap-2">
+            <div>
+              <div class="text-[10px] uppercase tracking-wide opacity-55 mb-1">Active Loaded Mods</div>
+              <div class="flex flex-wrap gap-1">
+                ${loadedMods.length ? loadedMods.map((m) => `<span class="badge badge-xs badge-success badge-outline font-mono">${escapeHtml(m)}</span>`).join('') : '<span class="opacity-50">None reported yet</span>'}
+              </div>
+            </div>
+            <div>
+              <div class="text-[10px] uppercase tracking-wide opacity-55 mb-1">Files in Client mods/ Folder</div>
+              <div class="flex flex-wrap gap-1">
+                ${modsFolder.length ? modsFolder.map((f) => `<span class="badge badge-xs badge-ghost font-mono">${escapeHtml(f)}</span>`).join('') : '<span class="opacity-50">Empty</span>'}
+              </div>
+            </div>
+            <div>
+              <div class="text-[10px] uppercase tracking-wide opacity-55 mb-1">Enabled Resource Packs</div>
+              <div class="flex flex-wrap gap-1">
+                ${resPacks.length ? resPacks.map((r) => `<span class="badge badge-xs badge-info badge-outline font-mono">${escapeHtml(r)}</span>`).join('') : '<span class="opacity-50">Vanilla only</span>'}
+              </div>
+            </div>
+            <div>
+              <div class="text-[10px] uppercase tracking-wide opacity-55 mb-1">Files in resourcepacks/ Folder</div>
+              <div class="flex flex-wrap gap-1">
+                ${rpFolder.length ? rpFolder.map((f) => `<span class="badge badge-xs badge-ghost font-mono">${escapeHtml(f)}</span>`).join('') : '<span class="opacity-50">None</span>'}
+              </div>
+            </div>
+            <div class="text-[10px] opacity-60">
+              Java ${escapeHtml(u.java || '?')} · Hidden synced cache (.cache/alib/rt/): ${syncedCache.length} jar(s)
+            </div>
+          </div>
+        </details>
       `;
-      row.querySelector('.msg-btn').addEventListener('click', () => {
+      const detailsEl = card.querySelector('.inspect-details');
+      detailsEl.addEventListener('toggle', () => {
+        if (detailsEl.open) state.openInspectClients.add(u.client_id);
+        else state.openInspectClients.delete(u.client_id);
+      });
+      card.querySelector('.msg-btn').addEventListener('click', () => {
         $('toast-target').value = u.username;
         $('toast-body').focus();
       });
-      row.querySelector('.reload-btn').addEventListener('click', () => sendRelayCommand('relaunch', u.username));
-      list.appendChild(row);
+      card.querySelector('.reload-btn').addEventListener('click', () => sendRelayCommand('relaunch', u.username));
+      list.appendChild(card);
     });
   }
 
+  function loadBrowserMessageHistory() {
+    try {
+      const raw = localStorage.getItem(MSG_HISTORY_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function mergeAndSaveBrowserMessages(liveMsgs) {
+    const map = new Map();
+    loadBrowserMessageHistory().forEach((m) => map.set(`${m.ts}-${m.title}-${m.body}`, m));
+    liveMsgs.forEach((m) => map.set(`${m.ts}-${m.title}-${m.body}`, m));
+    const merged = Array.from(map.values())
+      .sort((a, b) => (b.ts || 0) - (a.ts || 0))
+      .slice(0, 100);
+    try {
+      localStorage.setItem(MSG_HISTORY_KEY, JSON.stringify(merged));
+    } catch (_) {}
+    return merged;
+  }
+
   function renderLiveMessages() {
-    const msgs = (state.relay.messages || []).filter((m) => m.kind !== 'command' && m.kind !== 'overrides_push');
+    const liveToasts = (state.relay.messages || []).filter((m) => m.kind !== 'command' && m.kind !== 'overrides_push');
+    const msgs = mergeAndSaveBrowserMessages(liveToasts);
     const wrap = $('live-messages-list');
     wrap.innerHTML = '';
     if (msgs.length === 0) {
@@ -675,8 +852,8 @@
     }).join('');
   }
 
-  async function watchPublishAndAutoReload(targetVersion) {
-    // Poll GitHub Actions until Verify & Publish Pack finishes, then auto-trigger Seamless Reload via Live Relay!
+  async function watchPublishAndAutoReload(targetVersion, needsFullRelaunch = true) {
+    // Poll GitHub Actions until Verify & Publish Pack finishes, then auto-trigger either live reload or seamless relaunch!
     const startedAt = Date.now();
     for (let attempt = 0; attempt < 36; attempt++) {
       await new Promise((r) => setTimeout(r, 4000));
@@ -689,9 +866,14 @@
         if (run.status === 'completed') {
           await loadWorkflowRuns(true);
           if (run.conclusion === 'success') {
-            toast(`Pack v${targetVersion} published! Triggering live Seamless Reload on open clients...`, 'success');
             if (state.relay.url && state.relay.adminKey) {
-              await sendRelayCommand('relaunch', 'all');
+              if (needsFullRelaunch) {
+                toast(`Pack v${targetVersion} published! Triggering live Seamless Reload on open clients...`, 'success');
+                await sendRelayCommand('relaunch', 'all');
+              } else {
+                toast(`Pack v${targetVersion} published! Applying resource packs LIVE (no restart)...`, 'success');
+                await sendRelayCommand('reload_overrides', 'all');
+              }
             }
           } else {
             toast(`Pack v${targetVersion} verification failed (${run.conclusion}) — clients kept safe.`, 'error');
@@ -1052,6 +1234,22 @@
     $('btn-trigger-build').addEventListener('click', () => triggerWorkflow('build.yml'));
     $('btn-trigger-publish').addEventListener('click', () => triggerWorkflow('publish-pack.yml'));
 
+    // Browse type toggle (Mods vs Resource Packs)
+    $('browse-type-mod').addEventListener('click', () => {
+      state.browse.projectType = 'mod';
+      state.browse.page = 0;
+      $('browse-type-mod').className = 'btn btn-xs join-item btn-primary';
+      $('browse-type-rp').className = 'btn btn-xs join-item btn-outline';
+      browseModrinth();
+    });
+    $('browse-type-rp').addEventListener('click', () => {
+      state.browse.projectType = 'resourcepack';
+      state.browse.page = 0;
+      $('browse-type-rp').className = 'btn btn-xs join-item btn-primary';
+      $('browse-type-mod').className = 'btn btn-xs join-item btn-outline';
+      browseModrinth();
+    });
+
     // Browse controls
     $('modrinth-search-form').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -1103,11 +1301,13 @@
     $('btn-send-live-toast').addEventListener('click', sendLiveToast);
     $('btn-send-gh-toast').addEventListener('click', sendGitHubBroadcastToast);
     $('btn-clear-relay').addEventListener('click', async () => {
+      localStorage.removeItem(MSG_HISTORY_KEY);
       try {
         await relayFetch('/api/admin/clear', { method: 'POST', body: '{}' });
         await pollRelayState(true);
-        toast('Cleared relay logs & messages.', 'info');
+        toast('Cleared relay cache & local message archive.', 'info');
       } catch (e) {
+        renderLiveMessages();
         toast(e.message, 'error');
       }
     });
@@ -1141,12 +1341,18 @@
       e.preventDefault();
       const url = $('direct-url-input').value.trim();
       if (!url) return;
-      state.pack.mods = state.pack.mods || [];
-      state.pack.mods.push({ url, side: 'both', optional: false });
+      if (url.toLowerCase().includes('.zip')) {
+        state.pack.resource_packs = state.pack.resource_packs || [];
+        state.pack.resource_packs.push({ url, force_enable: true });
+        toast('Added resource pack URL (Force Enable ON).', 'success');
+      } else {
+        state.pack.mods = state.pack.mods || [];
+        state.pack.mods.push({ url, side: 'both', optional: false });
+        toast('Added direct mod URL.', 'success');
+      }
       $('direct-url-input').value = '';
       markDirty();
       renderPackForm();
-      toast('Added direct URL.', 'success');
     });
 
     const dz = $('jar-dropzone');
