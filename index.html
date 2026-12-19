@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ALib Pack Console</title>
+  <link href="https://cdn.jsdelivr.net/npm/daisyui@4.12.23/dist/full.min.css" rel="stylesheet" type="text/css" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+</head>
+<body class="min-h-screen bg-base-200 text-base-content">
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast toast-top toast-end z-50"></div>
+
+  <!-- Locked Auth Gate -->
+  <main id="auth-view" class="min-h-screen flex items-center justify-center p-4">
+    <div class="card w-full max-w-md bg-base-100 shadow-xl border border-base-300">
+      <div class="card-body gap-4">
+        <div class="flex items-center gap-3">
+          <div class="p-2.5 rounded-lg bg-primary/15 text-primary">
+            <i data-lucide="lock" class="w-6 h-6"></i>
+          </div>
+          <div>
+            <h1 class="card-title text-lg">ALib Console</h1>
+            <p class="text-xs opacity-70">Authenticate with your GitHub Fine-Grained PAT</p>
+          </div>
+        </div>
+
+        <form id="auth-form" class="flex flex-col gap-3">
+          <label class="form-control w-full">
+            <div class="label"><span class="label-text text-xs font-medium">Private Control Repo</span></div>
+            <input id="input-repo" type="text" class="input input-bordered input-sm w-full" value="5ivesaw/alib" required />
+          </label>
+          <label class="form-control w-full">
+            <div class="label"><span class="label-text text-xs font-medium">Public Dist Repo</span></div>
+            <input id="input-dist-repo" type="text" class="input input-bordered input-sm w-full" value="5ivesaw/alib-dist" required />
+          </label>
+          <label class="form-control w-full">
+            <div class="label">
+              <span class="label-text text-xs font-medium">GitHub Personal Access Token</span>
+              <span class="label-text-alt text-xs opacity-60">Stored only in browser</span>
+            </div>
+            <input id="input-pat" type="password" class="input input-bordered input-sm w-full" placeholder="github_pat_..." required />
+          </label>
+          <div id="auth-error" class="alert alert-error text-xs py-2 hidden"></div>
+          <button id="auth-submit" type="submit" class="btn btn-primary btn-sm mt-1">
+            <i data-lucide="key-round" class="w-4 h-4"></i>
+            Unlock Console
+          </button>
+        </form>
+      </div>
+    </div>
+  </main>
+
+  <!-- Main Authenticated Workspace (PC Split-Pane + Mobile Tabs) -->
+  <div id="app-view" class="hidden min-h-screen flex flex-col">
+    <header class="navbar bg-base-100 border-b border-base-300 sticky top-0 z-30 px-3 lg:px-6 gap-2">
+      <div class="flex-1 flex items-center gap-2 min-w-0">
+        <i data-lucide="boxes" class="w-5 h-5 text-primary shrink-0"></i>
+        <span class="font-bold text-base truncate">ALib Console</span>
+        <span id="header-pack-badge" class="badge badge-sm badge-neutral hidden sm:inline-flex">v0</span>
+        <span id="header-mode-badge" class="badge badge-sm badge-outline hidden sm:inline-flex">strict</span>
+      </div>
+      <div class="flex-none flex items-center gap-2">
+        <button id="btn-refresh-all" class="btn btn-ghost btn-xs sm:btn-sm" title="Reload from GitHub">
+          <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+          <span class="hidden sm:inline">Reload</span>
+        </button>
+        <button id="btn-logout" class="btn btn-ghost btn-xs sm:btn-sm text-error" title="Clear local PAT">
+          <i data-lucide="log-out" class="w-4 h-4"></i>
+          <span class="hidden sm:inline">Lock</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Navigation Tabs -->
+    <div class="bg-base-100 border-b border-base-300 px-3 lg:px-6">
+      <div role="tablist" class="tabs tabs-bordered overflow-x-auto">
+        <button role="tab" class="tab tab-active gap-1.5" data-tab="pack">
+          <i data-lucide="package" class="w-4 h-4"></i> Pack &amp; Mods
+        </button>
+        <button role="tab" class="tab gap-1.5" data-tab="overrides">
+          <i data-lucide="sliders-horizontal" class="w-4 h-4"></i> Client Overrides
+        </button>
+        <button role="tab" class="tab gap-1.5" data-tab="actions">
+          <i data-lucide="activity" class="w-4 h-4"></i> CI &amp; Rollback
+        </button>
+      </div>
+    </div>
+
+    <div class="flex-1 max-w-7xl w-full mx-auto p-3 lg:p-6">
+
+      <!-- TAB 1: PACK & MODS -->
+      <section id="tab-pack" class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+
+        <!-- Left Column (PC: 5 cols): Search Modrinth + URL + Upload Custom JAR -->
+        <div class="lg:col-span-5 flex flex-col gap-4">
+          <!-- Modrinth Search Card -->
+          <div class="card bg-base-100 shadow border border-base-300">
+            <div class="card-body p-4 gap-3">
+              <div class="flex items-center justify-between">
+                <h2 class="font-semibold text-sm flex items-center gap-2">
+                  <i data-lucide="search" class="w-4 h-4 text-primary"></i>
+                  Search Modrinth
+                </h2>
+                <span id="search-filter-label" class="badge badge-xs badge-ghost">fabric · 1.20.1</span>
+              </div>
+              <form id="modrinth-search-form" class="join w-full">
+                <input id="modrinth-query" type="text" class="input input-bordered input-sm join-item flex-1" placeholder="Search mods (e.g. fabric-api, sodium)..." />
+                <button type="submit" class="btn btn-primary btn-sm join-item">Search</button>
+              </form>
+              <div id="modrinth-results" class="flex flex-col gap-2 max-h-96 overflow-y-auto pr-1">
+                <p class="text-xs opacity-60 text-center py-4">Search Modrinth above to add mods with 0 MB local bandwidth.</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Direct URL & Custom JAR Upload Card -->
+          <div class="card bg-base-100 shadow border border-base-300">
+            <div class="card-body p-4 gap-3">
+              <h2 class="font-semibold text-sm flex items-center gap-2">
+                <i data-lucide="upload" class="w-4 h-4 text-secondary"></i>
+                Add URL or Upload Custom .jar
+              </h2>
+              <form id="url-add-form" class="join w-full">
+                <input id="direct-url-input" type="url" class="input input-bordered input-sm join-item flex-1" placeholder="https://.../some-mod.jar" required />
+                <button type="submit" class="btn btn-secondary btn-sm join-item">Add URL</button>
+              </form>
+
+              <div class="divider my-0 text-xs opacity-50">OR UPLOAD LOCAL JAR</div>
+
+              <label id="jar-dropzone" class="border-2 border-dashed border-base-300 hover:border-primary rounded-lg p-4 text-center cursor-pointer transition-colors block">
+                <input id="custom-jar-file" type="file" accept=".jar" class="hidden" />
+                <i data-lucide="file-up" class="w-6 h-6 mx-auto mb-1 opacity-70"></i>
+                <p class="text-xs font-medium">Drop a .jar here or tap to browse</p>
+                <p class="text-[11px] opacity-60">Uploads straight to private pack/custom/ (up to 25 MB)</p>
+              </label>
+              <div id="upload-progress" class="text-xs opacity-75 hidden"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Column (PC: 7 cols): Active Pack Settings + Mod List -->
+        <div class="lg:col-span-7 flex flex-col gap-4">
+          <div class="card bg-base-100 shadow border border-base-300">
+            <div class="card-body p-4 gap-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="font-semibold text-sm flex items-center gap-2">
+                  <i data-lucide="shield-check" class="w-4 h-4 text-success"></i>
+                  Sync Mode &amp; Target
+                </h2>
+                <button id="btn-save-pack" class="btn btn-primary btn-sm">
+                  <i data-lucide="rocket" class="w-4 h-4"></i>
+                  Save &amp; Publish Pack
+                </button>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label class="form-control">
+                  <div class="label py-1"><span class="label-text text-xs">Sync Mode</span></div>
+                  <select id="pack-mode" class="select select-bordered select-sm">
+                    <option value="strict">strict (Auto-Quarantine)</option>
+                    <option value="merge">merge (Keep Local Mods)</option>
+                    <option value="disabled">disabled (Kill-Switch)</option>
+                  </select>
+                </label>
+                <label class="form-control">
+                  <div class="label py-1"><span class="label-text text-xs">Loader</span></div>
+                  <select id="pack-loader" class="select select-bordered select-sm">
+                    <option value="fabric">fabric</option>
+                    <option value="forge">forge (Phase 3)</option>
+                    <option value="neoforge">neoforge (Phase 3)</option>
+                  </select>
+                </label>
+                <label class="form-control">
+                  <div class="label py-1"><span class="label-text text-xs">MC Version</span></div>
+                  <input id="pack-mc" type="text" class="input input-bordered input-sm" value="1.20.1" />
+                </label>
+              </div>
+
+              <div class="flex flex-wrap gap-4 pt-1">
+                <label class="label cursor-pointer gap-2 p-0">
+                  <input id="pack-required" type="checkbox" class="toggle toggle-xs toggle-primary" />
+                  <span class="label-text text-xs">Required pack</span>
+                </label>
+                <label class="label cursor-pointer gap-2 p-0">
+                  <input id="pack-resolve-deps" type="checkbox" class="toggle toggle-xs toggle-primary" />
+                  <span class="label-text text-xs">Auto-resolve dependencies</span>
+                </label>
+                <label class="label cursor-pointer gap-2 p-0">
+                  <input id="pack-skip-test" type="checkbox" class="toggle toggle-xs toggle-warning" />
+                  <span class="label-text text-xs">Skip headless server boot test</span>
+                </label>
+              </div>
+
+              <label class="form-control">
+                <div class="label py-1">
+                  <span class="label-text text-xs">Allowed Local Mod IDs in Strict Mode (comma-separated)</span>
+                </div>
+                <input id="pack-allowed-local" type="text" class="input input-bordered input-sm" placeholder="e.g. sodium, iris (leave empty for pure ALib only)" />
+              </label>
+            </div>
+          </div>
+
+          <!-- Active Mods Table -->
+          <div class="card bg-base-100 shadow border border-base-300">
+            <div class="card-body p-4 gap-3">
+              <div class="flex items-center justify-between">
+                <h2 class="font-semibold text-sm">Active Mods (<span id="pack-mod-count">0</span>)</h2>
+                <span id="pack-dirty-badge" class="badge badge-warning badge-xs hidden">Unsaved changes</span>
+              </div>
+              <div class="overflow-x-auto">
+                <table class="table table-sm">
+                  <thead>
+                    <tr>
+                      <th>Source / Mod</th>
+                      <th>Side</th>
+                      <th>Opt</th>
+                      <th class="text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="pack-mods-tbody">
+                    <tr><td colspan="4" class="text-center text-xs opacity-60 py-6">No mods in pack yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: CLIENT OVERRIDES -->
+      <section id="tab-overrides" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div class="lg:col-span-6 card bg-base-100 shadow border border-base-300">
+          <div class="card-body p-4 gap-3">
+            <div class="flex items-center justify-between">
+              <h2 class="font-semibold text-sm flex items-center gap-2">
+                <i data-lucide="monitor" class="w-4 h-4 text-primary"></i>
+                Title Screen &amp; Window Overrides
+              </h2>
+              <label class="label cursor-pointer gap-2 p-0">
+                <span class="label-text text-xs">Enabled</span>
+                <input id="ov-enabled" type="checkbox" class="toggle toggle-sm toggle-primary" />
+              </label>
+            </div>
+
+            <label class="form-control">
+              <div class="label py-1"><span class="label-text text-xs">Custom Window Title</span></div>
+              <input id="ov-window-title" type="text" class="input input-bordered input-sm" placeholder="Leave empty for vanilla title" />
+            </label>
+
+            <label class="form-control">
+              <div class="label py-1"><span class="label-text text-xs">Splash Texts (one per line)</span></div>
+              <textarea id="ov-splashes" class="textarea textarea-bordered textarea-sm h-24" placeholder="100% vanilla trust me"></textarea>
+            </label>
+
+            <div class="flex flex-wrap gap-4">
+              <label class="label cursor-pointer gap-2 p-0">
+                <input id="ov-hide-sp" type="checkbox" class="checkbox checkbox-xs checkbox-primary" />
+                <span class="label-text text-xs">Hide Singleplayer button</span>
+              </label>
+              <label class="label cursor-pointer gap-2 p-0">
+                <input id="ov-hide-realms" type="checkbox" class="checkbox checkbox-xs checkbox-primary" />
+                <span class="label-text text-xs">Hide Realms button</span>
+              </label>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label class="form-control">
+                <div class="label py-1"><span class="label-text text-xs">Multiplayer Button Label</span></div>
+                <input id="ov-mp-label" type="text" class="input input-bordered input-sm" placeholder="e.g. Play SMP" />
+              </label>
+              <label class="form-control">
+                <div class="label py-1"><span class="label-text text-xs">1-Click Direct Connect IP</span></div>
+                <input id="ov-mp-direct" type="text" class="input input-bordered input-sm" placeholder="play.example.com:25565" />
+              </label>
+            </div>
+
+            <div class="card-actions justify-end pt-2">
+              <button id="btn-save-overrides" class="btn btn-primary btn-sm">
+                <i data-lucide="save" class="w-4 h-4"></i>
+                Save &amp; Publish Overrides
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="lg:col-span-6 flex flex-col gap-4">
+          <!-- Auto Servers Card -->
+          <div class="card bg-base-100 shadow border border-base-300">
+            <div class="card-body p-4 gap-3">
+              <div class="flex items-center justify-between">
+                <h2 class="font-semibold text-sm flex items-center gap-2">
+                  <i data-lucide="server" class="w-4 h-4 text-secondary"></i>
+                  Auto-Added Servers (servers.dat)
+                </h2>
+                <button id="btn-add-server-row" class="btn btn-ghost btn-xs">+ Add Server</button>
+              </div>
+              <div id="ov-servers-list" class="flex flex-col gap-2"></div>
+            </div>
+          </div>
+
+          <!-- Language / Text Overrides Card -->
+          <div class="card bg-base-100 shadow border border-base-300">
+            <div class="card-body p-4 gap-3">
+              <div class="flex items-center justify-between">
+                <h2 class="font-semibold text-sm flex items-center gap-2">
+                  <i data-lucide="languages" class="w-4 h-4 text-accent"></i>
+                  Global Text Overrides (Translation Keys)
+                </h2>
+                <button id="btn-add-lang-row" class="btn btn-ghost btn-xs">+ Add Key</button>
+              </div>
+              <p class="text-xs opacity-60">Example keys: <code>menu.multiplayer</code>, <code>menu.quit</code>, <code>death.attack.explosion</code></p>
+              <div id="ov-lang-list" class="flex flex-col gap-2"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: CI STATUS, DOWNLOADS & ROLLBACK -->
+      <section id="tab-actions" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div class="lg:col-span-7 card bg-base-100 shadow border border-base-300">
+          <div class="card-body p-4 gap-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2 class="font-semibold text-sm flex items-center gap-2">
+                <i data-lucide="activity" class="w-4 h-4 text-primary"></i>
+                GitHub Actions Pipeline Runs
+              </h2>
+              <div class="flex gap-2">
+                <button id="btn-trigger-build" class="btn btn-outline btn-xs">Trigger Jar Build</button>
+                <button id="btn-trigger-publish" class="btn btn-primary btn-xs">Run Publish Gate</button>
+              </div>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="table table-sm">
+                <thead>
+                  <tr>
+                    <th>Workflow</th>
+                    <th>Status</th>
+                    <th>Time</th>
+                    <th class="text-right">Logs</th>
+                  </tr>
+                </thead>
+                <tbody id="actions-runs-tbody">
+                  <tr><td colspan="4" class="text-center text-xs opacity-60 py-6">Loading runs...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="lg:col-span-5 flex flex-col gap-4">
+          <!-- Quick Downloads -->
+          <div class="card bg-base-100 shadow border border-base-300">
+            <div class="card-body p-4 gap-3">
+              <h2 class="font-semibold text-sm flex items-center gap-2">
+                <i data-lucide="download" class="w-4 h-4 text-success"></i>
+                Quick Links
+              </h2>
+              <div class="flex flex-col gap-2">
+                <a id="link-latest-jar" target="_blank" rel="noopener" class="btn btn-sm btn-outline justify-start">
+                  <i data-lucide="file-archive" class="w-4 h-4"></i> Latest ALib Client Jar (Private Release)
+                </a>
+                <a id="link-actions-page" target="_blank" rel="noopener" class="btn btn-sm btn-outline justify-start">
+                  <i data-lucide="server-cog" class="w-4 h-4"></i> Private server-mods.zip (Private Release)
+                </a>
+                <a id="link-dist-release" target="_blank" rel="noopener" class="btn btn-sm btn-outline justify-start">
+                  <i data-lucide="globe" class="w-4 h-4"></i> Public alib-dist Release Assets
+                </a>
+              </div>
+            </div>
+          </div>
+
+          <!-- Rollback History -->
+          <div class="card bg-base-100 shadow border border-base-300">
+            <div class="card-body p-4 gap-3">
+              <h2 class="font-semibold text-sm flex items-center gap-2">
+                <i data-lucide="history" class="w-4 h-4 text-warning"></i>
+                One-Click Pack Rollback
+              </h2>
+              <p class="text-xs opacity-60">Restore any previous <code>pack/pack.json</code> commit and trigger a clean republish.</p>
+              <div id="rollback-list" class="flex flex-col gap-2 max-h-72 overflow-y-auto">
+                <p class="text-xs opacity-60">Loading commit history...</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
