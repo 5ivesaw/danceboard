@@ -471,7 +471,8 @@
       state.packSha = res.content.sha;
       state.dirtyPack = false;
       renderPackForm();
-      toast(`Committed pack v${state.pack.pack_version}! GitHub Actions is running the boot test & publishing.`, 'success');
+      toast(`Committed pack v${state.pack.pack_version}! Watching CI & auto-reloading clients when ready...`, 'success');
+      watchPublishAndAutoReload(state.pack.pack_version);
       setTimeout(() => loadWorkflowRuns(false), 2500);
     } catch (e) {
       toast(`Save failed: ${e.message}`, 'error');
@@ -621,7 +622,7 @@
   }
 
   function renderLiveMessages() {
-    const msgs = (state.relay.messages || []).filter((m) => m.kind !== 'command');
+    const msgs = (state.relay.messages || []).filter((m) => m.kind !== 'command' && m.kind !== 'overrides_push');
     const wrap = $('live-messages-list');
     wrap.innerHTML = '';
     if (msgs.length === 0) {
@@ -672,6 +673,33 @@
         : 'text-info';
       return `<div class="leading-snug"><span class="opacity-50">[${new Date(l.ts).toLocaleTimeString()}]</span> <span class="${color}">[${escapeHtml(l.source)}]</span> ${escapeHtml(l.message)}</div>`;
     }).join('');
+  }
+
+  async function watchPublishAndAutoReload(targetVersion) {
+    // Poll GitHub Actions until Verify & Publish Pack finishes, then auto-trigger Seamless Reload via Live Relay!
+    const startedAt = Date.now();
+    for (let attempt = 0; attempt < 36; attempt++) {
+      await new Promise((r) => setTimeout(r, 4000));
+      try {
+        const data = await ghApi(`/repos/${state.repo}/actions/runs?per_page=5`);
+        const run = (data.workflow_runs || []).find(
+          (r) => r.name === 'Verify & Publish Pack' && new Date(r.created_at).getTime() >= startedAt - 15000
+        );
+        if (!run) continue;
+        if (run.status === 'completed') {
+          await loadWorkflowRuns(true);
+          if (run.conclusion === 'success') {
+            toast(`Pack v${targetVersion} published! Triggering live Seamless Reload on open clients...`, 'success');
+            if (state.relay.url && state.relay.adminKey) {
+              await sendRelayCommand('relaunch', 'all');
+            }
+          } else {
+            toast(`Pack v${targetVersion} verification failed (${run.conclusion}) — clients kept safe.`, 'error');
+          }
+          return;
+        }
+      } catch (_) {}
+    }
   }
 
   async function sendRelayCommand(command, target = 'all') {
@@ -823,6 +851,19 @@
     const btn = $('btn-save-overrides');
     btn.disabled = true;
     try {
+      // 1. Push INSTANTLY via Live Relay so every open Minecraft window updates in <= 2 seconds!
+      let pushedLive = false;
+      if (state.relay.url && state.relay.adminKey) {
+        try {
+          await relayFetch('/api/admin/overrides', {
+            method: 'POST',
+            body: JSON.stringify({ target: 'all', overrides: ov }),
+          });
+          pushedLive = true;
+        } catch (_) {}
+      }
+
+      // 2. Also persist to GitHub pack/overrides.json so future launches get it permanently
       const res = await putRepoFile(
         'pack/overrides.json',
         b64EncodeUtf8(JSON.stringify(ov, null, 2) + '\n'),
@@ -831,7 +872,12 @@
       );
       state.overrides = ov;
       state.overridesSha = res.content.sha;
-      toast('Saved overrides.json! Publishing via GitHub Actions.', 'success');
+      toast(
+        pushedLive
+          ? 'Applied LIVE to open Minecraft clients (<2s) and saved to GitHub!'
+          : 'Saved overrides.json! Publishing via GitHub Actions.',
+        'success'
+      );
       setTimeout(() => loadWorkflowRuns(false), 2500);
     } catch (e) {
       toast(`Failed to save overrides: ${e.message}`, 'error');
@@ -1039,7 +1085,20 @@
 
     // Live Relay & Toast controls
     $('btn-poll-live-now').addEventListener('click', () => pollRelayState(false));
-    $('btn-cmd-reload-ov').addEventListener('click', () => sendRelayCommand('reload_overrides', 'all'));
+    $('btn-cmd-reload-ov').addEventListener('click', async () => {
+      if (state.overrides && state.relay.url && state.relay.adminKey) {
+        try {
+          await relayFetch('/api/admin/overrides', {
+            method: 'POST',
+            body: JSON.stringify({ target: 'all', overrides: state.overrides }),
+          });
+          toast('Pushed current overrides LIVE to all open clients (<2s)!', 'success');
+          await pollRelayState(true);
+          return;
+        } catch (_) {}
+      }
+      sendRelayCommand('reload_overrides', 'all');
+    });
     $('btn-cmd-relaunch-all').addEventListener('click', () => sendRelayCommand('relaunch', 'all'));
     $('btn-send-live-toast').addEventListener('click', sendLiveToast);
     $('btn-send-gh-toast').addEventListener('click', sendGitHubBroadcastToast);
