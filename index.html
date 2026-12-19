@@ -385,8 +385,27 @@
                     Connected Users (<span id="live-user-count">0</span>)
                   </h2>
                 </div>
-                <div id="live-users-list" class="flex flex-col gap-2 max-h-[420px] overflow-y-auto">
+                <div id="live-users-list" class="flex flex-col gap-2 max-h-[380px] overflow-y-auto">
                   <p class="text-xs opacity-60 py-4 text-center">Waiting for connected Minecraft players...</p>
+                </div>
+              </div>
+            </div>
+
+            <!-- Saved Player Profiles (Browser LocalStorage + Optional Private GitHub Backup — Never VPS) -->
+            <div class="card bg-base-100 shadow border border-base-300">
+              <div class="card-body p-4 gap-2.5">
+                <div class="flex items-center justify-between gap-2">
+                  <h2 class="font-semibold text-sm flex items-center gap-2">
+                    <i data-lucide="id-card" class="w-4 h-4 text-info"></i>
+                    Saved Profiles (<span id="saved-profiles-count">0</span>)
+                  </h2>
+                  <button id="btn-sync-profiles-gh" class="btn btn-ghost btn-xs gap-1" title="Backup & merge saved player profiles + chat logs to private GitHub repo (never stored on VPS)">
+                    <i data-lucide="cloud-upload" class="w-3.5 h-3.5"></i>
+                    Sync GitHub
+                  </button>
+                </div>
+                <div id="saved-profiles-list" class="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto">
+                  <p class="text-xs opacity-60">Profiles are saved automatically as players connect or chat.</p>
                 </div>
               </div>
             </div>
@@ -467,8 +486,9 @@
                     Live Logs
                   </h2>
                   <div class="join">
-                    <button id="log-mode-client" class="btn btn-xs join-item btn-primary">Client Relay Logs</button>
-                    <button id="log-mode-ci" class="btn btn-xs join-item btn-outline">GitHub CI Steps</button>
+                    <button id="log-mode-chat" class="btn btn-xs join-item btn-outline">Player Chat</button>
+                    <button id="log-mode-client" class="btn btn-xs join-item btn-primary">Client Logs</button>
+                    <button id="log-mode-ci" class="btn btn-xs join-item btn-outline">CI Steps</button>
                   </div>
                 </div>
                 <div id="live-logs-box" class="bg-base-300 rounded-lg p-3 font-mono text-[11px] h-72 overflow-y-auto flex flex-col gap-1">
@@ -481,86 +501,139 @@
       </section>
 
       <!-- TAB 3: CLIENT OVERRIDES -->
-      <section id="tab-overrides" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div class="lg:col-span-6 card bg-base-100 shadow border border-base-300">
-          <div class="card-body p-4 gap-3">
-            <div class="flex items-center justify-between">
-              <h2 class="font-semibold text-sm flex items-center gap-2">
-                <i data-lucide="monitor" class="w-4 h-4 text-primary"></i>
-                Title Screen &amp; Window Overrides
-              </h2>
-              <label class="label cursor-pointer gap-2 p-0">
-                <span class="label-text text-xs">Enabled</span>
-                <input id="ov-enabled" type="checkbox" class="toggle toggle-sm toggle-primary" />
-              </label>
-            </div>
-
-            <label class="form-control">
-              <div class="label py-1"><span class="label-text text-xs">Custom Window Title</span></div>
-              <input id="ov-window-title" type="text" class="input input-bordered input-sm" placeholder="Leave empty for vanilla title" />
-            </label>
-
-            <label class="form-control">
-              <div class="label py-1"><span class="label-text text-xs">Splash Texts (one per line)</span></div>
-              <textarea id="ov-splashes" class="textarea textarea-bordered textarea-sm h-24" placeholder="100% vanilla trust me"></textarea>
-            </label>
-
-            <div class="flex flex-wrap gap-4">
-              <label class="label cursor-pointer gap-2 p-0">
-                <input id="ov-hide-sp" type="checkbox" class="checkbox checkbox-xs checkbox-primary" />
-                <span class="label-text text-xs">Hide Singleplayer button</span>
-              </label>
-              <label class="label cursor-pointer gap-2 p-0">
-                <input id="ov-hide-realms" type="checkbox" class="checkbox checkbox-xs checkbox-primary" />
-                <span class="label-text text-xs">Hide Realms button</span>
-              </label>
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label class="form-control">
-                <div class="label py-1"><span class="label-text text-xs">Multiplayer Button Label</span></div>
-                <input id="ov-mp-label" type="text" class="input input-bordered input-sm" placeholder="e.g. Play SMP" />
-              </label>
-              <label class="form-control">
-                <div class="label py-1"><span class="label-text text-xs">1-Click Direct Connect IP</span></div>
-                <input id="ov-mp-direct" type="text" class="input input-bordered input-sm" placeholder="play.example.com:25565" />
-              </label>
-            </div>
-
-            <div class="card-actions justify-end pt-2">
-              <button id="btn-save-overrides" class="btn btn-primary btn-sm">
-                <i data-lucide="save" class="w-4 h-4"></i>
-                Save &amp; Publish Overrides
-              </button>
-            </div>
+      <section id="tab-overrides" class="hidden flex flex-col gap-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-base-100 border border-base-300 shadow-sm">
+          <div class="flex items-center gap-2 text-xs">
+            <i data-lucide="cpu" class="w-4 h-4 text-primary shrink-0"></i>
+            <span>Edit text, buttons, textures/assets, or options live (&lt;2s). Connect any AI via <b>MCP</b> (<code>Ctrl+Alt+Shift+M</code> in-game) to inspect any screen &amp; edit anything automatically.</span>
           </div>
+          <button id="btn-save-overrides" class="btn btn-primary btn-sm">
+            <i data-lucide="save" class="w-4 h-4"></i>
+            Save &amp; Apply Live
+          </button>
         </div>
 
-        <div class="lg:col-span-6 flex flex-col gap-4">
-          <div class="card bg-base-100 shadow border border-base-300">
-            <div class="card-body p-4 gap-3">
-              <div class="flex items-center justify-between">
-                <h2 class="font-semibold text-sm flex items-center gap-2">
-                  <i data-lucide="server" class="w-4 h-4 text-secondary"></i>
-                  Auto-Added Servers (servers.dat)
-                </h2>
-                <button id="btn-add-server-row" class="btn btn-ghost btn-xs">+ Add Server</button>
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div class="lg:col-span-6 flex flex-col gap-4">
+            <div class="card bg-base-100 shadow border border-base-300">
+              <div class="card-body p-4 gap-3">
+                <div class="flex items-center justify-between">
+                  <h2 class="font-semibold text-sm flex items-center gap-2">
+                    <i data-lucide="monitor" class="w-4 h-4 text-primary"></i>
+                    Title Screen &amp; Window Overrides
+                  </h2>
+                  <label class="label cursor-pointer gap-2 p-0">
+                    <span class="label-text text-xs">Enabled</span>
+                    <input id="ov-enabled" type="checkbox" class="toggle toggle-sm toggle-primary" />
+                  </label>
+                </div>
+
+                <label class="form-control">
+                  <div class="label py-1"><span class="label-text text-xs">Custom Window Title</span></div>
+                  <input id="ov-window-title" type="text" class="input input-bordered input-sm" placeholder="Leave empty for vanilla title" />
+                </label>
+
+                <label class="form-control">
+                  <div class="label py-1"><span class="label-text text-xs">Splash Texts (one per line)</span></div>
+                  <textarea id="ov-splashes" class="textarea textarea-bordered textarea-sm h-20" placeholder="100% vanilla trust me"></textarea>
+                </label>
+
+                <div class="flex flex-wrap gap-4">
+                  <label class="label cursor-pointer gap-2 p-0">
+                    <input id="ov-hide-sp" type="checkbox" class="checkbox checkbox-xs checkbox-primary" />
+                    <span class="label-text text-xs">Hide Singleplayer button</span>
+                  </label>
+                  <label class="label cursor-pointer gap-2 p-0">
+                    <input id="ov-hide-realms" type="checkbox" class="checkbox checkbox-xs checkbox-primary" />
+                    <span class="label-text text-xs">Hide Realms button</span>
+                  </label>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label class="form-control">
+                    <div class="label py-1"><span class="label-text text-xs">Multiplayer Button Label</span></div>
+                    <input id="ov-mp-label" type="text" class="input input-bordered input-sm" placeholder="e.g. Play SMP" />
+                  </label>
+                  <label class="form-control">
+                    <div class="label py-1"><span class="label-text text-xs">1-Click Direct Connect IP</span></div>
+                    <input id="ov-mp-direct" type="text" class="input input-bordered input-sm" placeholder="play.example.com:25565" />
+                  </label>
+                </div>
               </div>
-              <div id="ov-servers-list" class="flex flex-col gap-2"></div>
+            </div>
+
+            <!-- Universal Button / Widget Rules (Any Screen!) -->
+            <div class="card bg-base-100 shadow border border-base-300">
+              <div class="card-body p-4 gap-3">
+                <div class="flex items-center justify-between">
+                  <h2 class="font-semibold text-sm flex items-center gap-2">
+                    <i data-lucide="mouse-pointer-click" class="w-4 h-4 text-warning"></i>
+                    Universal Button &amp; Widget Rules (Any Screen)
+                  </h2>
+                  <button id="btn-add-widget-row" class="btn btn-ghost btn-xs">+ Add Rule</button>
+                </div>
+                <p class="text-[11px] opacity-60">Target any screen (<code>TitleScreen</code>, <code>PauseScreen</code>, <code>*</code>) by translation key or text to rename, hide, disable, or turn into a direct-connect button.</p>
+                <div id="ov-widgets-list" class="flex flex-col gap-2"></div>
+              </div>
+            </div>
+
+            <!-- Game Options Overrides (options.txt) -->
+            <div class="card bg-base-100 shadow border border-base-300">
+              <div class="card-body p-4 gap-3">
+                <div class="flex items-center justify-between">
+                  <h2 class="font-semibold text-sm flex items-center gap-2">
+                    <i data-lucide="sliders" class="w-4 h-4 text-info"></i>
+                    Game Options Overrides (options.txt)
+                  </h2>
+                  <button id="btn-add-opt-row" class="btn btn-ghost btn-xs">+ Add Option</button>
+                </div>
+                <p class="text-[11px] opacity-60">Example keys: <code>gamma</code> (e.g. <code>5.0</code>), <code>fov</code>, <code>renderDistance</code>, <code>guiScale</code>, <code>soundCategory_music</code></p>
+                <div id="ov-options-list" class="flex flex-col gap-2"></div>
+              </div>
             </div>
           </div>
 
-          <div class="card bg-base-100 shadow border border-base-300">
-            <div class="card-body p-4 gap-3">
-              <div class="flex items-center justify-between">
-                <h2 class="font-semibold text-sm flex items-center gap-2">
-                  <i data-lucide="languages" class="w-4 h-4 text-accent"></i>
-                  Global Text Overrides (Translation Keys)
-                </h2>
-                <button id="btn-add-lang-row" class="btn btn-ghost btn-xs">+ Add Key</button>
+          <div class="lg:col-span-6 flex flex-col gap-4">
+            <!-- Texture & Asset Overrides (Dynamic Virtual Resource Pack) -->
+            <div class="card bg-base-100 shadow border border-base-300">
+              <div class="card-body p-4 gap-3">
+                <div class="flex items-center justify-between">
+                  <h2 class="font-semibold text-sm flex items-center gap-2">
+                    <i data-lucide="image" class="w-4 h-4 text-success"></i>
+                    Texture, Sound &amp; Asset Overrides (Live!)
+                  </h2>
+                  <button id="btn-add-asset-row" class="btn btn-ghost btn-xs">+ Add Asset</button>
+                </div>
+                <p class="text-[11px] opacity-60">Override ANY texture/sound/JSON (e.g. <code>assets/minecraft/textures/gui/title/minecraft.png</code>) via URL or local file upload (≤ 200 KB inline). Applies live with zero restart!</p>
+                <div id="ov-assets-list" class="flex flex-col gap-2"></div>
               </div>
-              <p class="text-xs opacity-60">Example keys: <code>menu.multiplayer</code>, <code>menu.quit</code>, <code>death.attack.explosion</code></p>
-              <div id="ov-lang-list" class="flex flex-col gap-2"></div>
+            </div>
+
+            <div class="card bg-base-100 shadow border border-base-300">
+              <div class="card-body p-4 gap-3">
+                <div class="flex items-center justify-between">
+                  <h2 class="font-semibold text-sm flex items-center gap-2">
+                    <i data-lucide="server" class="w-4 h-4 text-secondary"></i>
+                    Auto-Added Servers (servers.dat)
+                  </h2>
+                  <button id="btn-add-server-row" class="btn btn-ghost btn-xs">+ Add Server</button>
+                </div>
+                <div id="ov-servers-list" class="flex flex-col gap-2"></div>
+              </div>
+            </div>
+
+            <div class="card bg-base-100 shadow border border-base-300">
+              <div class="card-body p-4 gap-3">
+                <div class="flex items-center justify-between">
+                  <h2 class="font-semibold text-sm flex items-center gap-2">
+                    <i data-lucide="languages" class="w-4 h-4 text-accent"></i>
+                    Global Text Overrides (Translation Keys)
+                  </h2>
+                  <button id="btn-add-lang-row" class="btn btn-ghost btn-xs">+ Add Key</button>
+                </div>
+                <p class="text-xs opacity-60">Example keys: <code>menu.multiplayer</code>, <code>menu.quit</code>, <code>death.attack.explosion</code></p>
+                <div id="ov-lang-list" class="flex flex-col gap-2"></div>
+              </div>
             </div>
           </div>
         </div>
@@ -650,6 +723,17 @@
     </div>
   </div>
 
-  <script src="app.js?v=8"></script>
+  <!-- Saved Player Profile & Moderator Modal -->
+  <dialog id="player-profile-modal" class="modal">
+    <div class="modal-box max-w-3xl bg-base-100 border border-base-300 p-5">
+      <form method="dialog">
+        <button class="btn btn-sm btn-circle btn-ghost absolute right-3 top-3">✕</button>
+      </form>
+      <div id="player-profile-body" class="flex flex-col gap-4"></div>
+    </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
+  </dialog>
+
+  <script src="app.js?v=9"></script>
 </body>
 </html>

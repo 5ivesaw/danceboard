@@ -3,6 +3,7 @@
 
   const STORAGE_KEY = 'alib_console_auth_v1';
   const MSG_HISTORY_KEY = 'alib_msg_history_v1';
+  const PROFILES_KEY = 'alib_player_profiles_v1';
   const MODRINTH_API = 'https://api.modrinth.com/v2';
   const PAGE_SIZE = 12;
 
@@ -35,8 +36,12 @@
       users: [],
       messages: [],
       logs: [],
+      chats: [],
     },
-    logMode: 'client', // 'client' | 'ci'
+    profiles: {}, // username_lower -> saved profile (browser localStorage + optional private GitHub backup; never VPS!)
+    profilesFileSha: null,
+    activeProfileUser: '',
+    logMode: 'client', // 'chat' | 'client' | 'ci'
     ciRuns: [],
     ciStepsHtml: '',
     pollTimer: null,
@@ -182,10 +187,11 @@
 
   async function loadAllData() {
     try {
-      const [packFile, ovFile, relayFile] = await Promise.all([
+      const [packFile, ovFile, relayFile, profilesFile] = await Promise.all([
         getRepoFile('pack/pack.json'),
         getRepoFile('pack/overrides.json').catch(() => ({ sha: null, text: '{}' })),
         getRepoFile('private/relay.json').catch(() => ({ sha: null, text: '{}' })),
+        getRepoFile('private/profiles.json').catch(() => ({ sha: null, text: '{}' })),
       ]);
       state.pack = JSON.parse(packFile.text);
       state.packSha = packFile.sha;
@@ -193,6 +199,14 @@
       state.overrides = JSON.parse(ovFile.text);
       state.overridesSha = ovFile.sha;
       state.dirtyPack = false;
+
+      // Load browser-saved player profiles & merge any private GitHub backup (never stored on VPS!)
+      state.profilesFileSha = profilesFile.sha;
+      loadLocalProfiles();
+      try {
+        const ghProfs = JSON.parse(profilesFile.text || '{}');
+        if (ghProfs && typeof ghProfs === 'object') mergeExternalProfiles(ghProfs);
+      } catch (_) {}
 
       // Auto-load relay URL + Admin Key directly from private 5ivesaw/alib repo (already PAT-protected!)
       const privRelay = JSON.parse(relayFile.text || '{}');
@@ -202,6 +216,7 @@
 
       renderPackForm();
       renderOverridesForm();
+      renderSavedProfiles();
       renderLiveMessages();
       await Promise.all([
         browseModrinth(),
@@ -924,16 +939,23 @@
       state.relay.users = data.users || [];
       state.relay.messages = data.messages || [];
       state.relay.logs = data.logs || [];
+      state.relay.chats = data.chats || [];
+
+      ingestRelayIntoProfiles(state.relay.users, state.relay.chats);
 
       $('relay-status-badge').className = 'badge badge-xs badge-success';
       $('relay-status-badge').textContent = 'Connected';
       const syncEl = $('relay-last-sync');
       if (syncEl) syncEl.textContent = `Updated ${new Date().toLocaleTimeString()}`;
       renderLiveUsers();
+      renderSavedProfiles();
       syncOwnerControls();
       applyOwnerDefaults(true);
       renderLiveMessages();
-      if (state.logMode === 'client') renderLiveLogs();
+      if (state.logMode === 'client' || state.logMode === 'chat') renderLiveLogs();
+      if (state.activeProfileUser && $('player-profile-modal')?.open) {
+        renderPlayerProfileModal(state.activeProfileUser, false);
+      }
       if (!silent) toast('Live status refreshed!', 'success');
     } catch (e) {
       state.relay.connected = false;
@@ -977,16 +999,18 @@
       const ago = Math.max(0, Math.round((Date.now() - u.last_seen_ms) / 1000));
       const isOpen = state.openInspectClients.has(u.client_id);
       const isOwner = (state.pack?.owner_username || '').trim().toLowerCase() === (u.username || '').toLowerCase();
+      const coordsTxt = u.coords ? `${u.dimension || 'World'} (${u.coords.x}, ${u.coords.y}, ${u.coords.z})` : '';
+      const vitalTxt = u.health != null ? ` · ❤ ${u.health}/${u.max_health || 20}${u.gamemode ? ` · ${u.gamemode}` : ''}` : '';
 
       const card = document.createElement('div');
       card.className = `p-2.5 rounded-lg bg-base-200 border ${isOwner ? 'border-warning/70' : 'border-base-300'} flex flex-col gap-2`;
       card.innerHTML = `
         <div class="flex items-center gap-2.5">
-          <img src="https://mc-heads.net/avatar/${encodeURIComponent(u.username)}/32" alt="" class="w-8 h-8 rounded bg-base-300 shrink-0" loading="lazy" />
+          <img src="https://mc-heads.net/avatar/${encodeURIComponent(u.username)}/32" alt="" class="w-8 h-8 rounded bg-base-300 shrink-0 cursor-pointer profile-btn" loading="lazy" />
           <div class="flex-1 min-w-0">
             <div class="flex flex-wrap items-center gap-1.5">
               <span class="w-2 h-2 rounded-full ${u.online ? 'bg-success' : 'bg-base-content/30'}"></span>
-              <span class="text-xs font-semibold truncate">${escapeHtml(u.username)}</span>
+              <span class="text-xs font-semibold truncate cursor-pointer hover:text-primary profile-btn">${escapeHtml(u.username)}</span>
               ${isOwner ? '<span class="badge badge-xs badge-warning">★ Owner</span>' : ''}
               <span class="badge badge-xs badge-primary badge-outline">${escapeHtml(u.loader || 'fabric')} ${escapeHtml(u.mc_version || '1.20.1')}</span>
               <span class="badge badge-xs badge-ghost">v${u.pack_version} · ${escapeHtml(u.sync_mode || '?')}</span>
@@ -995,8 +1019,10 @@
             <div class="text-[11px] opacity-65 truncate">
               ${escapeHtml(u.server || u.screen || 'In-Game')} · ${u.fps || 0} FPS · ${u.mem_used_mb || 0}/${u.mem_max_mb || 0} MB · ${escapeHtml(u.os || '')} · ${ago}s ago
             </div>
+            ${coordsTxt ? `<div class="text-[11px] text-info/90 font-mono truncate">${escapeHtml(coordsTxt)}${escapeHtml(vitalTxt)}</div>` : ''}
           </div>
           <div class="flex gap-1 shrink-0">
+            <button class="btn btn-xs btn-info btn-outline profile-btn" title="Open saved Player Profile & Chat Logs">Profile</button>
             <button class="btn btn-xs ${isOwner ? 'btn-warning' : 'btn-ghost'} owner-btn" title="${isOwner ? 'Unset Owner' : 'Set as Owner (defaults loader, MC ver & mods)'}">${isOwner ? '★' : '☆'}</button>
             ${isOwner ? '<button class="btn btn-xs btn-warning btn-outline mirror-btn" title="Mirror Owner\'s exact mods & loader into pack">Mirror</button>' : ''}
             <button class="btn btn-xs btn-ghost msg-btn" title="Send toast message">Msg</button>
@@ -1042,6 +1068,9 @@
       detailsEl.addEventListener('toggle', () => {
         if (detailsEl.open) state.openInspectClients.add(u.client_id);
         else state.openInspectClients.delete(u.client_id);
+      });
+      card.querySelectorAll('.profile-btn').forEach((el) => {
+        el.addEventListener('click', () => openPlayerProfile(u.username));
       });
       card.querySelector('.owner-btn').addEventListener('click', () => {
         setPackOwner(isOwner ? '' : u.username);
@@ -1116,10 +1145,382 @@
     });
   }
 
+  // ==================== SAVED PLAYER PROFILES & MODERATOR INSPECTOR ====================
+  function loadLocalProfiles() {
+    try {
+      const raw = localStorage.getItem(PROFILES_KEY);
+      state.profiles = raw ? JSON.parse(raw) : {};
+    } catch (_) {
+      state.profiles = {};
+    }
+  }
+
+  function saveLocalProfiles() {
+    try {
+      localStorage.setItem(PROFILES_KEY, JSON.stringify(state.profiles));
+    } catch (_) {}
+  }
+
+  function mergeExternalProfiles(ext) {
+    Object.entries(ext).forEach(([k, p]) => {
+      if (!p || !p.username) return;
+      const key = k.toLowerCase();
+      const cur = state.profiles[key];
+      if (!cur) {
+        state.profiles[key] = p;
+        return;
+      }
+      const chatMap = new Map();
+      (cur.chats || []).forEach((c) => chatMap.set(`${c.ts}|${c.message}`, c));
+      (p.chats || []).forEach((c) => chatMap.set(`${c.ts}|${c.message}`, c));
+      cur.chats = Array.from(chatMap.values()).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 200);
+      const srvSet = new Map();
+      (cur.servers || []).forEach((s) => srvSet.set(s.address, s));
+      (p.servers || []).forEach((s) => {
+        const prev = srvSet.get(s.address);
+        if (!prev || (s.last_seen || 0) > (prev.last_seen || 0)) srvSet.set(s.address, s);
+      });
+      cur.servers = Array.from(srvSet.values()).sort((a, b) => (b.last_seen || 0) - (a.last_seen || 0)).slice(0, 30);
+      cur.first_seen = Math.min(cur.first_seen || Date.now(), p.first_seen || Date.now());
+      cur.last_seen = Math.max(cur.last_seen || 0, p.last_seen || 0);
+      if (!cur.uuid && p.uuid) cur.uuid = p.uuid;
+    });
+    saveLocalProfiles();
+  }
+
+  function ingestRelayIntoProfiles(users, chats) {
+    let changed = false;
+    (users || []).forEach((u) => {
+      if (!u.username) return;
+      const key = u.username.toLowerCase();
+      let p = state.profiles[key];
+      if (!p) {
+        p = {
+          username: u.username,
+          uuid: u.uuid || '',
+          first_seen: u.last_seen_ms || Date.now(),
+          last_seen: u.last_seen_ms || Date.now(),
+          servers: [],
+          chats: [],
+        };
+        state.profiles[key] = p;
+      }
+      p.username = u.username;
+      if (u.uuid) p.uuid = u.uuid;
+      p.last_seen = Math.max(p.last_seen || 0, u.last_seen_ms || Date.now());
+      p.last_state = {
+        loader: u.loader || 'fabric',
+        mc_version: u.mc_version || '1.20.1',
+        pack_version: u.pack_version,
+        sync_mode: u.sync_mode,
+        screen: u.screen,
+        server: u.server || '',
+        dimension: u.dimension || '',
+        coords: u.coords || null,
+        health: u.health,
+        max_health: u.max_health,
+        food: u.food,
+        gamemode: u.gamemode || '',
+        held_item: u.held_item || '',
+        session_start_ms: u.session_start_ms || 0,
+        os: u.os || '',
+        java: u.java || '',
+        fps: u.fps || 0,
+        mem_used_mb: u.mem_used_mb || 0,
+        mem_max_mb: u.mem_max_mb || 0,
+        loaded_mods: u.loaded_mods || [],
+        mods_folder: u.mods_folder || [],
+        resource_packs: u.resource_packs || [],
+      };
+      if (u.server) {
+        p.servers = p.servers || [];
+        const existing = p.servers.find((s) => s.address === u.server);
+        if (existing) {
+          existing.last_seen = p.last_seen;
+        } else {
+          p.servers.unshift({ address: u.server, last_seen: p.last_seen });
+          if (p.servers.length > 30) p.servers.pop();
+        }
+      }
+      changed = true;
+    });
+
+    (chats || []).forEach((c) => {
+      if (!c.username || !c.message) return;
+      const key = c.username.toLowerCase();
+      let p = state.profiles[key];
+      if (!p) {
+        p = {
+          username: c.username,
+          uuid: c.uuid || '',
+          first_seen: c.ts || Date.now(),
+          last_seen: c.ts || Date.now(),
+          servers: [],
+          chats: [],
+        };
+        state.profiles[key] = p;
+      }
+      p.chats = p.chats || [];
+      const sig = `${c.ts}|${c.message}`;
+      if (!p.chats.some((x) => `${x.ts}|${x.message}` === sig)) {
+        p.chats.unshift(c);
+        p.chats.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+        if (p.chats.length > 200) p.chats = p.chats.slice(0, 200);
+        changed = true;
+      }
+    });
+
+    if (changed) saveLocalProfiles();
+  }
+
+  function renderSavedProfiles() {
+    const wrap = $('saved-profiles-list');
+    if (!wrap) return;
+    const entries = Object.values(state.profiles || {})
+      .sort((a, b) => (b.last_seen || 0) - (a.last_seen || 0));
+    $('saved-profiles-count').textContent = String(entries.length);
+    wrap.innerHTML = '';
+    if (entries.length === 0) {
+      wrap.innerHTML = '<p class="text-xs opacity-60">Profiles are saved automatically as players connect or chat.</p>';
+      return;
+    }
+    const onlineSet = new Set(
+      (state.relay.users || []).filter((u) => u.online).map((u) => (u.username || '').toLowerCase())
+    );
+    entries.forEach((p) => {
+      const online = onlineSet.has((p.username || '').toLowerCase());
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-xs btn-ghost border border-base-300 bg-base-200/70 gap-1.5 h-auto py-1';
+      btn.innerHTML = `
+        <span class="w-1.5 h-1.5 rounded-full ${online ? 'bg-success' : 'bg-base-content/30'}"></span>
+        <img src="https://mc-heads.net/avatar/${encodeURIComponent(p.username)}/20" alt="" class="w-4 h-4 rounded" loading="lazy" />
+        <span class="font-medium">${escapeHtml(p.username)}</span>
+        <span class="badge badge-xs badge-ghost">${(p.chats || []).length}</span>
+      `;
+      btn.addEventListener('click', () => openPlayerProfile(p.username));
+      wrap.appendChild(btn);
+    });
+  }
+
+  function formatDuration(ms) {
+    if (!ms || ms <= 0) return '—';
+    const sec = Math.floor(ms / 1000);
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    if (h > 0) return `${h}h ${m}m`;
+    return `${m}m`;
+  }
+
+  function openPlayerProfile(username) {
+    state.activeProfileUser = username;
+    renderPlayerProfileModal(username, true);
+    $('player-profile-modal').showModal();
+  }
+
+  function renderPlayerProfileModal(username, resetFilter = false) {
+    const key = (username || '').toLowerCase();
+    const p = state.profiles[key];
+    const body = $('player-profile-body');
+    if (!p || !body) return;
+
+    const live = (state.relay.users || []).find((u) => (u.username || '').toLowerCase() === key);
+    const st = live || p.last_state || {};
+    const online = Boolean(live && live.online);
+    const isOwner = (state.pack?.owner_username || '').trim().toLowerCase() === key;
+    const prevFilter = resetFilter ? '' : ($('profile-chat-filter')?.value || '');
+    const coords = st.coords;
+    const sessionMs = online && st.session_start_ms ? (Date.now() - st.session_start_ms) : 0;
+
+    body.innerHTML = `
+      <div class="grid grid-cols-1 md:grid-cols-12 gap-4">
+        <!-- Skin + Identity + Quick Actions -->
+        <div class="md:col-span-4 flex flex-col items-center gap-3 p-3 rounded-xl bg-base-200 border border-base-300">
+          <img src="https://mc-heads.net/body/${encodeURIComponent(p.username)}/110" alt="${escapeHtml(p.username)}" class="h-44 object-contain drop-shadow" />
+          <div class="text-center">
+            <div class="flex items-center justify-center gap-1.5">
+              <span class="w-2.5 h-2.5 rounded-full ${online ? 'bg-success' : 'bg-base-content/30'}"></span>
+              <h3 class="font-bold text-base">${escapeHtml(p.username)}</h3>
+              ${isOwner ? '<span class="badge badge-xs badge-warning">★ Owner</span>' : ''}
+            </div>
+            <div class="text-[10px] font-mono opacity-55 break-all mt-0.5">${escapeHtml(p.uuid || 'Offline / Unverified UUID')}</div>
+            <div class="text-[11px] opacity-70 mt-1">
+              ${online ? `Online · Session ${formatDuration(sessionMs)}` : `Last seen ${new Date(p.last_seen || Date.now()).toLocaleString()}`}
+            </div>
+            <div class="text-[10px] opacity-55">First seen ${new Date(p.first_seen || Date.now()).toLocaleDateString()}</div>
+          </div>
+          <div class="flex flex-wrap justify-center gap-1.5 w-full pt-1">
+            <button id="prof-act-msg" class="btn btn-xs btn-primary">Send Toast</button>
+            <button id="prof-act-reload" class="btn btn-xs btn-outline">Seamless Reload</button>
+            <button id="prof-act-owner" class="btn btn-xs ${isOwner ? 'btn-warning' : 'btn-ghost'}">${isOwner ? '★ Owner' : '☆ Set Owner'}</button>
+          </div>
+        </div>
+
+        <!-- World State + Moderator Info + Chat Logs -->
+        <div class="md:col-span-8 flex flex-col gap-3 min-w-0">
+          <!-- World & Coords Card -->
+          <div class="p-3 rounded-xl bg-base-200 border border-base-300 flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold">World &amp; Moderator Status</span>
+              <span class="badge badge-xs badge-primary badge-outline">${escapeHtml(st.loader || 'fabric')} ${escapeHtml(st.mc_version || '1.20.1')} · v${st.pack_version ?? '?'}</span>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+              <div class="bg-base-100/70 rounded p-2">
+                <div class="text-[10px] opacity-55">Server / State</div>
+                <div class="font-medium truncate" title="${escapeHtml(st.server || st.screen || '—')}">${escapeHtml(st.server || st.screen || '—')}</div>
+              </div>
+              <div class="bg-base-100/70 rounded p-2">
+                <div class="text-[10px] opacity-55">Dimension</div>
+                <div class="font-medium truncate">${escapeHtml(st.dimension || 'Menu')}</div>
+              </div>
+              <div class="bg-base-100/70 rounded p-2">
+                <div class="text-[10px] opacity-55 flex items-center justify-between">
+                  <span>Coordinates</span>
+                  ${coords ? '<button id="prof-copy-tp" class="link link-info text-[10px]">Copy /tp</button>' : ''}
+                </div>
+                <div class="font-mono text-[11px] font-semibold">${coords ? `${coords.x}, ${coords.y}, ${coords.z}` : '—'}</div>
+              </div>
+              <div class="bg-base-100/70 rounded p-2">
+                <div class="text-[10px] opacity-55">Vitals &amp; Mode</div>
+                <div class="font-medium truncate">${st.health != null ? `❤ ${st.health}/${st.max_health || 20} · 🍗 ${st.food ?? '?'}` : '—'}${st.gamemode ? ` (${escapeHtml(st.gamemode)})` : ''}</div>
+              </div>
+              <div class="bg-base-100/70 rounded p-2">
+                <div class="text-[10px] opacity-55">Held Item</div>
+                <div class="font-mono text-[11px] truncate" title="${escapeHtml(st.held_item || '—')}">${escapeHtml((st.held_item || '—').replace('minecraft:', ''))}</div>
+              </div>
+              <div class="bg-base-100/70 rounded p-2">
+                <div class="text-[10px] opacity-55">System</div>
+                <div class="text-[11px] truncate">${st.fps || 0} FPS · ${st.mem_used_mb || 0}/${st.mem_max_mb || 0} MB · ${escapeHtml(st.os || '')}</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Server History -->
+          <div class="p-2.5 rounded-xl bg-base-200 border border-base-300">
+            <div class="text-[11px] font-semibold mb-1.5">Servers Played (${(p.servers || []).length})</div>
+            <div class="flex flex-wrap gap-1">
+              ${(p.servers || []).length
+                ? p.servers.map((s) => `<span class="badge badge-xs badge-ghost font-mono" title="Last seen ${new Date(s.last_seen).toLocaleString()}">${escapeHtml(s.address)}</span>`).join('')
+                : '<span class="text-xs opacity-55">No servers recorded yet.</span>'}
+            </div>
+          </div>
+
+          <!-- Player-Only Chat Logs -->
+          <div class="p-3 rounded-xl bg-base-200 border border-base-300 flex flex-col gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-semibold">Player Chat Logs (${(p.chats || []).length})</span>
+              <div class="flex items-center gap-1.5">
+                <input id="profile-chat-filter" type="text" class="input input-bordered input-xs w-40" placeholder="Search chat / server..." value="${escapeHtml(prevFilter)}" />
+                <button id="prof-clear-chats" class="btn btn-ghost btn-xs text-error">Clear</button>
+              </div>
+            </div>
+            <div id="profile-chat-list" class="bg-base-300 rounded-lg p-2.5 font-mono text-[11px] max-h-52 overflow-y-auto flex flex-col gap-1"></div>
+          </div>
+
+          <!-- Mods Snapshot -->
+          <details class="text-[11px] bg-base-200 rounded-xl border border-base-300 px-3 py-2">
+            <summary class="cursor-pointer font-semibold">Client Mods (${(st.loaded_mods || []).length}) &amp; mods/ Folder (${(st.mods_folder || []).length})</summary>
+            <div class="mt-2 flex flex-wrap gap-1">
+              ${(st.loaded_mods || []).map((m) => `<span class="badge badge-xs badge-success badge-outline font-mono">${escapeHtml(m)}</span>`).join('') || '<span class="opacity-50">None</span>'}
+            </div>
+            <div class="mt-1.5 text-[10px] opacity-60">mods/: ${escapeHtml((st.mods_folder || []).join(', ') || 'Empty')}</div>
+          </details>
+        </div>
+      </div>
+    `;
+
+    const renderChats = () => {
+      const q = ($('profile-chat-filter')?.value || '').trim().toLowerCase();
+      const box = $('profile-chat-list');
+      const items = (p.chats || []).filter((c) => !q
+        || (c.message || '').toLowerCase().includes(q)
+        || (c.server || '').toLowerCase().includes(q));
+      if (!items.length) {
+        box.innerHTML = '<div class="opacity-55">No chat messages logged yet.</div>';
+        return;
+      }
+      box.innerHTML = items.map((c) => {
+        const srv = c.server ? `<span class="text-warning">[${escapeHtml(c.server)}]</span> ` : '';
+        const loc = c.x != null ? `<span class="opacity-45">(${c.x},${c.y},${c.z})</span> ` : '';
+        return `<div class="leading-snug"><span class="opacity-50">[${new Date(c.ts).toLocaleString()}]</span> ${srv}${loc}${escapeHtml(c.message)}</div>`;
+      }).join('');
+    };
+    renderChats();
+
+    $('profile-chat-filter')?.addEventListener('input', renderChats);
+    $('prof-copy-tp')?.addEventListener('click', () => {
+      if (coords) {
+        navigator.clipboard?.writeText(`/tp ${coords.x} ${coords.y} ${coords.z}`);
+        toast(`Copied /tp ${coords.x} ${coords.y} ${coords.z}`, 'success');
+      }
+    });
+    $('prof-act-msg')?.addEventListener('click', () => {
+      $('player-profile-modal').close();
+      $('toast-target').value = p.username;
+      $('toast-body').focus();
+    });
+    $('prof-act-reload')?.addEventListener('click', () => sendRelayCommand('relaunch', p.username));
+    $('prof-act-owner')?.addEventListener('click', () => {
+      setPackOwner(isOwner ? '' : p.username);
+      renderPlayerProfileModal(p.username, false);
+    });
+    $('prof-clear-chats')?.addEventListener('click', () => {
+      p.chats = [];
+      saveLocalProfiles();
+      renderChats();
+      renderSavedProfiles();
+    });
+  }
+
+  async function syncProfilesToGitHub() {
+    const btn = $('btn-sync-profiles-gh');
+    if (btn) btn.disabled = true;
+    try {
+      // Refresh latest private/profiles.json first to merge rather than overwrite another device
+      let sha = state.profilesFileSha;
+      try {
+        const remote = await getRepoFile('private/profiles.json');
+        sha = remote.sha;
+        mergeExternalProfiles(JSON.parse(remote.text || '{}'));
+      } catch (_) {}
+
+      const res = await putRepoFile(
+        'private/profiles.json',
+        b64EncodeUtf8(JSON.stringify(state.profiles, null, 2) + '\n'),
+        `profiles: sync ${Object.keys(state.profiles).length} player profile(s)`,
+        sha
+      );
+      state.profilesFileSha = res.content.sha;
+      renderSavedProfiles();
+      toast(`Backed up ${Object.keys(state.profiles).length} player profile(s) & chat logs to private GitHub!`, 'success');
+    } catch (e) {
+      toast(`Profile GitHub sync failed: ${e.message}`, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   function renderLiveLogs() {
     const box = $('live-logs-box');
     if (state.logMode === 'ci') {
       box.innerHTML = state.ciStepsHtml || '<div class="opacity-60">No CI job steps loaded yet.</div>';
+      return;
+    }
+    if (state.logMode === 'chat') {
+      const allChats = [];
+      Object.values(state.profiles || {}).forEach((p) => {
+        (p.chats || []).forEach((c) => allChats.push(c));
+      });
+      allChats.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+      const top = allChats.slice(0, 120);
+      if (top.length === 0) {
+        box.innerHTML = '<div class="opacity-60">No online player chat messages yet (system messages & strangers are excluded).</div>';
+        return;
+      }
+      box.innerHTML = top.map((c) => {
+        const srv = c.server ? `<span class="text-warning">[${escapeHtml(c.server)}]</span> ` : '';
+        return `<div class="leading-snug"><span class="opacity-50">[${new Date(c.ts).toLocaleTimeString()}]</span> ${srv}<span class="text-success font-semibold">&lt;${escapeHtml(c.username)}&gt;</span> ${escapeHtml(c.message)}</div>`;
+      }).join('');
       return;
     }
     const logs = state.relay.logs || [];
@@ -1257,6 +1658,87 @@
     const langWrap = $('ov-lang-list');
     langWrap.innerHTML = '';
     Object.entries(ov.lang_overrides || {}).forEach(([k, v]) => appendLangRow(k, v));
+
+    const widgetWrap = $('ov-widgets-list');
+    if (widgetWrap) {
+      widgetWrap.innerHTML = '';
+      (ov.widget_overrides || []).forEach((w) => appendWidgetRow(w));
+    }
+
+    const assetWrap = $('ov-assets-list');
+    if (assetWrap) {
+      assetWrap.innerHTML = '';
+      Object.entries(ov.asset_overrides || {}).forEach(([k, v]) => appendAssetRow(k, v));
+    }
+
+    const optWrap = $('ov-options-list');
+    if (optWrap) {
+      optWrap.innerHTML = '';
+      Object.entries(ov.options_overrides || {}).forEach(([k, v]) => appendOptionRow(k, v));
+    }
+  }
+
+  function appendWidgetRow(rule = {}) {
+    const row = document.createElement('div');
+    row.className = 'p-2 rounded bg-base-200 border border-base-300 flex flex-col gap-1.5 widget-rule-row';
+    row.innerHTML = `
+      <div class="flex gap-1.5 items-center">
+        <input type="text" class="input input-bordered input-xs w-28 font-mono wr-screen" placeholder="TitleScreen / *" value="${escapeHtml(rule.screen || '*')}" />
+        <input type="text" class="input input-bordered input-xs flex-1 font-mono wr-key" placeholder="key (e.g. menu.quit)" value="${escapeHtml(rule.match_key || '')}" />
+        <input type="text" class="input input-bordered input-xs flex-1 wr-text" placeholder="or text contains" value="${escapeHtml(rule.match_text || '')}" />
+        <button type="button" class="btn btn-ghost btn-xs text-error wr-del">×</button>
+      </div>
+      <div class="flex flex-wrap gap-1.5 items-center">
+        <input type="text" class="input input-bordered input-xs flex-1 wr-label" placeholder="New button label" value="${escapeHtml(rule.label || '')}" />
+        <input type="text" class="input input-bordered input-xs flex-1 wr-connect" placeholder="Direct-connect IP (opt)" value="${escapeHtml(rule.action_connect || '')}" />
+        <label class="label cursor-pointer gap-1 p-0"><input type="checkbox" class="checkbox checkbox-xs wr-hide" ${rule.hide ? 'checked' : ''} /><span class="text-[11px]">Hide</span></label>
+        <label class="label cursor-pointer gap-1 p-0"><input type="checkbox" class="checkbox checkbox-xs wr-disable" ${rule.disable ? 'checked' : ''} /><span class="text-[11px]">Disable</span></label>
+      </div>
+    `;
+    row.querySelector('.wr-del').addEventListener('click', () => row.remove());
+    $('ov-widgets-list').appendChild(row);
+  }
+
+  function appendAssetRow(assetPath = '', source = '') {
+    const row = document.createElement('div');
+    row.className = 'flex gap-1.5 items-center asset-ov-row';
+    row.innerHTML = `
+      <input type="text" class="input input-bordered input-xs w-2/5 font-mono asset-path" placeholder="assets/minecraft/textures/..." value="${escapeHtml(assetPath)}" />
+      <input type="text" class="input input-bordered input-xs flex-1 font-mono asset-src" placeholder="https://... or upload file" value="${escapeHtml(source)}" />
+      <label class="btn btn-xs btn-ghost border border-base-300 cursor-pointer shrink-0" title="Load local PNG/OGG/JSON inline (≤ 200 KB)">
+        ↑
+        <input type="file" class="hidden asset-file-in" />
+      </label>
+      <button type="button" class="btn btn-ghost btn-xs text-error asset-del">×</button>
+    `;
+    row.querySelector('.asset-del').addEventListener('click', () => row.remove());
+    row.querySelector('.asset-file-in').addEventListener('change', (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      if (f.size > 200 * 1024) {
+        toast('Inline override asset max is 200 KB (for large textures, upload as a Resource Pack .zip or paste an HTTPS URL).', 'error');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        row.querySelector('.asset-src').value = String(reader.result || '');
+        toast(`Loaded ${f.name} inline — click Save & Apply Live!`, 'success');
+      };
+      reader.readAsDataURL(f);
+    });
+    $('ov-assets-list').appendChild(row);
+  }
+
+  function appendOptionRow(key = '', val = '') {
+    const row = document.createElement('div');
+    row.className = 'flex gap-2 items-center opt-ov-row';
+    row.innerHTML = `
+      <input type="text" class="input input-bordered input-xs w-2/5 font-mono opt-key" placeholder="gamma" value="${escapeHtml(key)}" />
+      <input type="text" class="input input-bordered input-xs flex-1 font-mono opt-val" placeholder="5.0" value="${escapeHtml(val)}" />
+      <button type="button" class="btn btn-ghost btn-xs text-error">×</button>
+    `;
+    row.querySelector('button').addEventListener('click', () => row.remove());
+    $('ov-options-list').appendChild(row);
   }
 
   function appendServerRow(name = '', address = '') {
@@ -1298,6 +1780,39 @@
       if (k) langOverrides[k] = v || '';
     });
 
+    const widgetOverrides = [];
+    $('ov-widgets-list')?.querySelectorAll('.widget-rule-row').forEach((row) => {
+      const matchKey = row.querySelector('.wr-key')?.value.trim() || '';
+      const matchText = row.querySelector('.wr-text')?.value.trim() || '';
+      if (!matchKey && !matchText) return;
+      widgetOverrides.push({
+        screen: row.querySelector('.wr-screen')?.value.trim() || '*',
+        match_key: matchKey,
+        match_text: matchText,
+        label: row.querySelector('.wr-label')?.value.trim() || '',
+        action_connect: row.querySelector('.wr-connect')?.value.trim() || '',
+        hide: Boolean(row.querySelector('.wr-hide')?.checked),
+        disable: Boolean(row.querySelector('.wr-disable')?.checked),
+        x_offset: 0,
+        y_offset: 0,
+        width: 0,
+      });
+    });
+
+    const assetOverrides = {};
+    $('ov-assets-list')?.querySelectorAll('.asset-ov-row').forEach((row) => {
+      const p = row.querySelector('.asset-path')?.value.trim();
+      const src = row.querySelector('.asset-src')?.value.trim();
+      if (p && src) assetOverrides[p] = src;
+    });
+
+    const optionsOverrides = {};
+    $('ov-options-list')?.querySelectorAll('.opt-ov-row').forEach((row) => {
+      const k = row.querySelector('.opt-key')?.value.trim();
+      const v = row.querySelector('.opt-val')?.value.trim();
+      if (k) optionsOverrides[k] = v ?? '';
+    });
+
     const ov = {
       schema: 1,
       enabled: $('ov-enabled').checked,
@@ -1309,7 +1824,9 @@
       multiplayer_direct_connect: $('ov-mp-direct').value.trim(),
       auto_servers: autoServers,
       lang_overrides: langOverrides,
-      options_overrides: state.overrides?.options_overrides || {},
+      options_overrides: optionsOverrides,
+      widget_overrides: widgetOverrides,
+      asset_overrides: assetOverrides,
       relay_url: state.overrides?.relay_url || state.relay.url || '',
       ...(state.overrides?.broadcast_toast ? { broadcast_toast: state.overrides.broadcast_toast } : {}),
     };
@@ -1517,6 +2034,10 @@
     $('btn-save-overrides').addEventListener('click', saveOverrides);
     $('btn-add-server-row').addEventListener('click', () => appendServerRow());
     $('btn-add-lang-row').addEventListener('click', () => appendLangRow());
+    $('btn-add-widget-row')?.addEventListener('click', () => appendWidgetRow());
+    $('btn-add-asset-row')?.addEventListener('click', () => appendAssetRow());
+    $('btn-add-opt-row')?.addEventListener('click', () => appendOptionRow());
+    $('btn-sync-profiles-gh')?.addEventListener('click', syncProfilesToGitHub);
     $('btn-trigger-build').addEventListener('click', () => triggerWorkflow('build.yml'));
     $('btn-trigger-publish').addEventListener('click', () => triggerWorkflow('publish-pack.yml'));
 
@@ -1598,18 +2119,16 @@
       }
     });
 
-    $('log-mode-client').addEventListener('click', () => {
-      state.logMode = 'client';
-      $('log-mode-client').className = 'btn btn-xs join-item btn-primary';
-      $('log-mode-ci').className = 'btn btn-xs join-item btn-outline';
+    const setLogMode = (mode) => {
+      state.logMode = mode;
+      $('log-mode-chat').className = `btn btn-xs join-item ${mode === 'chat' ? 'btn-primary' : 'btn-outline'}`;
+      $('log-mode-client').className = `btn btn-xs join-item ${mode === 'client' ? 'btn-primary' : 'btn-outline'}`;
+      $('log-mode-ci').className = `btn btn-xs join-item ${mode === 'ci' ? 'btn-primary' : 'btn-outline'}`;
       renderLiveLogs();
-    });
-    $('log-mode-ci').addEventListener('click', () => {
-      state.logMode = 'ci';
-      $('log-mode-ci').className = 'btn btn-xs join-item btn-primary';
-      $('log-mode-client').className = 'btn btn-xs join-item btn-outline';
-      renderLiveLogs();
-    });
+    };
+    $('log-mode-chat').addEventListener('click', () => setLogMode('chat'));
+    $('log-mode-client').addEventListener('click', () => setLogMode('client'));
+    $('log-mode-ci').addEventListener('click', () => setLogMode('ci'));
 
     // Pack setting changes
     ['pack-mode', 'pack-loader', 'pack-mc', 'pack-required', 'pack-seamless', 'pack-resolve-deps', 'pack-skip-test', 'pack-allowed-local']
