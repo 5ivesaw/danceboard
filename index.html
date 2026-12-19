@@ -290,34 +290,41 @@
 
         <!-- Relay Connection Strip -->
         <div class="card bg-base-100 shadow border border-base-300">
-          <div class="card-body p-4 gap-3">
+          <div class="card-body p-4 gap-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <h2 class="font-semibold text-sm flex items-center gap-2">
                 <i data-lucide="radio" class="w-4 h-4 text-primary"></i>
-                Live Relay Connection
-                <span id="relay-status-badge" class="badge badge-xs badge-ghost">Not Connected</span>
+                Live Relay
+                <span id="relay-status-badge" class="badge badge-xs badge-ghost">Connecting...</span>
+                <span id="relay-url-display" class="text-[11px] font-mono opacity-60 truncate max-w-xs hidden sm:inline"></span>
               </h2>
-              <button id="btn-push-relay-url" class="btn btn-xs btn-outline">
-                <i data-lucide="send" class="w-3.5 h-3.5"></i>
-                Save Relay URL to Client Overrides
-              </button>
-            </div>
-            <div class="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
-              <label class="form-control md:col-span-6">
-                <div class="label py-0.5"><span class="label-text text-xs">Relay HTTPS URL (VPS + cloudflared tunnel)</span></div>
-                <input id="relay-url-input" type="url" class="input input-bordered input-sm" placeholder="https://example.trycloudflare.com" />
-              </label>
-              <label class="form-control md:col-span-4">
-                <div class="label py-0.5"><span class="label-text text-xs">Admin Key (X-Admin-Key, stored locally)</span></div>
-                <input id="relay-key-input" type="password" class="input input-bordered input-sm" placeholder="Your ALIB_ADMIN_KEY..." />
-              </label>
-              <div class="md:col-span-2 flex gap-2">
-                <button id="btn-connect-relay" class="btn btn-primary btn-sm flex-1">Connect</button>
+              <div class="flex items-center gap-2">
+                <button id="btn-push-relay-url" class="btn btn-xs btn-outline">
+                  <i data-lucide="send" class="w-3.5 h-3.5"></i>
+                  Sync URL to Clients
+                </button>
               </div>
             </div>
-            <p class="text-[11px] opacity-60">
-              Start on VPS: <code>ALIB_ADMIN_KEY="secret" python3 relay/alib_relay.py</code> + <code>cloudflared tunnel --url http://127.0.0.1:25595</code>.
-            </p>
+            <details class="collapse collapse-arrow bg-base-200/60 border border-base-300 rounded-lg">
+              <summary class="collapse-title min-h-0 py-2 px-3 text-xs font-medium opacity-75">
+                Auto-loaded from private repo (click to edit or change VPS tunnel URL)
+              </summary>
+              <div class="collapse-content px-3 pb-3 pt-1 flex flex-col gap-2">
+                <div class="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
+                  <label class="form-control md:col-span-6">
+                    <div class="label py-0.5"><span class="label-text text-xs">Relay HTTPS URL</span></div>
+                    <input id="relay-url-input" type="url" autocomplete="off" class="input input-bordered input-sm" placeholder="https://example.trycloudflare.com" />
+                  </label>
+                  <label class="form-control md:col-span-4">
+                    <div class="label py-0.5"><span class="label-text text-xs">Admin Key</span></div>
+                    <input id="relay-key-input" type="text" autocomplete="off" spellcheck="false" class="input input-bordered input-sm font-mono text-xs" placeholder="ALIB_ADMIN_KEY" />
+                  </label>
+                  <div class="md:col-span-2 flex gap-2">
+                    <button id="btn-connect-relay" class="btn btn-primary btn-sm flex-1">Save &amp; Connect</button>
+                  </div>
+                </div>
+              </div>
+            </details>
           </div>
         </div>
 

@@ -26,6 +26,7 @@
     relay: {
       url: '',
       adminKey: '',
+      fileSha: null,
       connected: false,
       users: [],
       messages: [],
@@ -195,9 +196,10 @@
 
   async function loadAllData() {
     try {
-      const [packFile, ovFile] = await Promise.all([
+      const [packFile, ovFile, relayFile] = await Promise.all([
         getRepoFile('pack/pack.json'),
         getRepoFile('pack/overrides.json').catch(() => ({ sha: null, text: '{}' })),
+        getRepoFile('private/relay.json').catch(() => ({ sha: null, text: '{}' })),
       ]);
       state.pack = JSON.parse(packFile.text);
       state.packSha = packFile.sha;
@@ -205,10 +207,21 @@
       state.overridesSha = ovFile.sha;
       state.dirtyPack = false;
 
-      if (!state.relay.url && state.overrides.relay_url) {
-        state.relay.url = state.overrides.relay_url.replace(/\/+$/, '');
-        $('relay-url-input').value = state.relay.url;
+      // Auto-load relay URL + Admin Key directly from private 5ivesaw/alib repo (already PAT-protected!)
+      const privRelay = JSON.parse(relayFile.text || '{}');
+      state.relay.fileSha = relayFile.sha;
+      if (privRelay.relay_url) {
+        state.relay.url = String(privRelay.relay_url).trim().replace(/\/+$/, '');
+      } else if (state.overrides.relay_url) {
+        state.relay.url = String(state.overrides.relay_url).trim().replace(/\/+$/, '');
       }
+      if (privRelay.admin_key) {
+        state.relay.adminKey = String(privRelay.admin_key).trim();
+      }
+      $('relay-url-input').value = state.relay.url;
+      $('relay-key-input').value = state.relay.adminKey;
+      $('relay-url-display').textContent = state.relay.url;
+      saveRelayConfig();
 
       renderPackForm();
       renderOverridesForm();
@@ -576,7 +589,7 @@
     } catch (e) {
       state.relay.connected = false;
       $('relay-status-badge').className = 'badge badge-xs badge-error';
-      $('relay-status-badge').textContent = 'Offline';
+      $('relay-status-badge').textContent = `Offline (${e.message})`;
       if (!silent) toast(`Relay error: ${e.message}`, 'error');
     }
   }
@@ -1057,10 +1070,20 @@
     });
 
     // Live Relay & Toast controls
-    $('btn-connect-relay').addEventListener('click', () => {
+    $('btn-connect-relay').addEventListener('click', async () => {
       state.relay.url = $('relay-url-input').value.trim().replace(/\/+$/, '');
       state.relay.adminKey = $('relay-key-input').value.trim();
+      $('relay-url-display').textContent = state.relay.url;
       saveRelayConfig();
+      try {
+        const res = await putRepoFile(
+          'private/relay.json',
+          b64EncodeUtf8(JSON.stringify({ relay_url: state.relay.url, admin_key: state.relay.adminKey }, null, 2) + '\n'),
+          'chore: update private relay config',
+          state.relay.fileSha
+        );
+        state.relay.fileSha = res.content.sha;
+      } catch (_) {}
       pollRelayState(false);
     });
     $('btn-poll-live-now').addEventListener('click', () => pollRelayState(false));
