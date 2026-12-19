@@ -606,18 +606,22 @@
           </div>
           <div class="text-[11px] opacity-65 truncate">${escapeHtml(u.server || u.screen || 'in_game')} · ${ago}s ago</div>
         </div>
-        <button class="btn btn-xs btn-ghost">Message</button>
+        <div class="flex gap-1 shrink-0">
+          <button class="btn btn-xs btn-ghost msg-btn" title="Send toast message">Msg</button>
+          <button class="btn btn-xs btn-ghost reload-btn" title="Trigger seamless reload on this player">↻</button>
+        </div>
       `;
-      row.querySelector('button').addEventListener('click', () => {
+      row.querySelector('.msg-btn').addEventListener('click', () => {
         $('toast-target').value = u.username;
         $('toast-body').focus();
       });
+      row.querySelector('.reload-btn').addEventListener('click', () => sendRelayCommand('relaunch', u.username));
       list.appendChild(row);
     });
   }
 
   function renderLiveMessages() {
-    const msgs = state.relay.messages || [];
+    const msgs = (state.relay.messages || []).filter((m) => m.kind !== 'command');
     const wrap = $('live-messages-list');
     wrap.innerHTML = '';
     if (msgs.length === 0) {
@@ -668,6 +672,19 @@
         : 'text-info';
       return `<div class="leading-snug"><span class="opacity-50">[${new Date(l.ts).toLocaleTimeString()}]</span> <span class="${color}">[${escapeHtml(l.source)}]</span> ${escapeHtml(l.message)}</div>`;
     }).join('');
+  }
+
+  async function sendRelayCommand(command, target = 'all') {
+    try {
+      await relayFetch('/api/admin/command', {
+        method: 'POST',
+        body: JSON.stringify({ command, target }),
+      });
+      toast(`Sent '${command}' to ${target}!`, 'success');
+      await pollRelayState(true);
+    } catch (e) {
+      toast(`Command failed: ${e.message}`, 'error');
+    }
   }
 
   async function sendLiveToast() {
@@ -1022,6 +1039,8 @@
 
     // Live Relay & Toast controls
     $('btn-poll-live-now').addEventListener('click', () => pollRelayState(false));
+    $('btn-cmd-reload-ov').addEventListener('click', () => sendRelayCommand('reload_overrides', 'all'));
+    $('btn-cmd-relaunch-all').addEventListener('click', () => sendRelayCommand('relaunch', 'all'));
     $('btn-send-live-toast').addEventListener('click', sendLiveToast);
     $('btn-send-gh-toast').addEventListener('click', sendGitHubBroadcastToast);
     $('btn-clear-relay').addEventListener('click', async () => {

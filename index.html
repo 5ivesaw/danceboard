@@ -191,11 +191,11 @@
 
               <div class="grid grid-cols-3 gap-2">
                 <label class="form-control">
-                  <div class="label py-0.5"><span class="label-text text-[11px]">Mode</span></div>
+                  <div class="label py-0.5"><span class="label-text text-[11px]">Sync Mode</span></div>
                   <select id="pack-mode" class="select select-bordered select-xs">
-                    <option value="strict">strict</option>
-                    <option value="merge">merge</option>
-                    <option value="disabled">disabled</option>
+                    <option value="strict">strict (Exact Sync + Quarantine)</option>
+                    <option value="merge">merge (Sync + Keep Local Mods)</option>
+                    <option value="disabled">disabled (OFF — No Mods)</option>
                   </select>
                 </label>
                 <label class="form-control">
@@ -296,10 +296,20 @@
             <span id="relay-status-badge" class="badge badge-xs badge-ghost">Connecting...</span>
             <span id="relay-last-sync" class="text-[11px] opacity-60 hidden sm:inline">Auto-synced via private repo</span>
           </div>
-          <button id="btn-poll-live-now" class="btn btn-ghost btn-xs gap-1">
-            <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
-            Refresh
-          </button>
+          <div class="flex items-center gap-2">
+            <button id="btn-cmd-reload-ov" class="btn btn-outline btn-xs gap-1" title="Hot-apply overrides.json on all open clients immediately">
+              <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+              Apply Overrides Live
+            </button>
+            <button id="btn-cmd-relaunch-all" class="btn btn-primary btn-xs gap-1" title="Seamlessly relaunch all open clients to apply new mods">
+              <i data-lucide="rotate-cw" class="w-3.5 h-3.5"></i>
+              Seamless Reload All
+            </button>
+            <button id="btn-poll-live-now" class="btn btn-ghost btn-xs gap-1">
+              <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+              Refresh
+            </button>
+          </div>
         </div>
 
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -580,6 +590,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>
